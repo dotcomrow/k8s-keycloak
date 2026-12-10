@@ -75,8 +75,8 @@ metadata:
 data:
   theme.properties: |
     parent=keycloak.v3
-    styles=css/account-lockdown-v13.css
-    scripts=js/account-lockdown-v12.js
+    styles=css/account-lockdown-v15.css
+    scripts=js/account-lockdown-v14.js
     logo=/public/suncoast-logo-v8.svg
   billing-v1.json: |
     { "externalBillingOrigin": null }
@@ -620,7 +620,7 @@ data:
         color: var(--suncoast-text) !important;
       }
     }
-  account-lockdown-v13.css: |
+  account-lockdown-v15.css: |
     #save-btn,
     #cancel-btn,
     #update-email-btn,
@@ -845,10 +845,6 @@ data:
       #suncoast-account-roles-panel .suncoast-roles-summary {
         grid-template-columns: 1fr;
       }
-    }
-
-    #suncoast-account-return-link {
-      display: none !important;
     }
 
     /* Suncoast visual system: shared with www-preview.suncoast.systems. */
@@ -1629,19 +1625,31 @@ data:
     }
 
     #suncoast-account-return-link {
-      display: inline-flex !important;
+      display: inline-flex;
+      flex: 0 0 auto;
       align-items: center;
       gap: 0.35rem;
-      margin: 1.25rem 0 0.5rem;
+      min-height: 44px;
+      margin-inline-end: 0.55rem;
+      padding: 0.1rem 0.35rem;
       color: var(--suncoast-accent-strong) !important;
       font-size: 0.9rem;
       font-weight: 650;
       text-decoration: none;
     }
 
+    #suncoast-account-return-link:hover,
+    #suncoast-account-return-link:focus-visible {
+      text-decoration: underline;
+    }
+
     #suncoast-account-return-link::before {
       content: "\2190";
       font-size: 1rem;
+    }
+
+    #suncoast-account-return-link .suncoast-return-short {
+      display: none;
     }
 
     #suncoast-transactions-page {
@@ -2016,6 +2024,18 @@ data:
         display: none;
       }
 
+      #suncoast-account-return-link {
+        margin-inline-end: 0.25rem;
+      }
+
+      #suncoast-account-return-link .suncoast-return-full {
+        display: none;
+      }
+
+      #suncoast-account-return-link .suncoast-return-short {
+        display: inline;
+      }
+
       #app .pf-v5-c-page__main-section,
       #suncoast-transactions-page {
         width: calc(100% - 2rem);
@@ -2086,7 +2106,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v12.js: |
+  account-lockdown-v14.js: |
     (function () {
       "use strict";
 
@@ -2561,45 +2581,12 @@ data:
         return "";
       }
 
-      function findHeaderActionsContainer() {
-        var selectors = [
-          "[data-testid='page-header-toolbar']",
-          ".pf-v5-c-page__header-tools",
-          ".pf-v5-c-masthead__content",
-          "header .pf-v5-c-toolbar__content",
-          "header"
-        ];
-        for (var i = 0; i < selectors.length; i += 1) {
-          var match = document.querySelector(selectors[i]);
-          if (match) {
-            return match;
-          }
-        }
-        return null;
-      }
-
-      function findFallbackReturnLinkContainer() {
-        var selectors = [
-          "[role='main']",
-          "main",
-          ".pf-v5-c-page__main",
-          "body"
-        ];
-        for (var i = 0; i < selectors.length; i += 1) {
-          var match = document.querySelector(selectors[i]);
-          if (match) {
-            return match;
-          }
-        }
-        return document.body || null;
-      }
-
-      function ensureReturnToHeaderLink() {
+      function ensureReturnToHeaderLink(avatarItem) {
         var existing = document.getElementById(RETURN_LINK_ID);
         var returnTo = resolveReturnToUrl();
-        if (!returnTo) {
-          if (existing && existing.parentElement) {
-            existing.parentElement.removeChild(existing);
+        if (!returnTo || !avatarItem || !avatarItem.parentElement) {
+          if (existing) {
+            existing.remove();
           }
           return;
         }
@@ -2613,22 +2600,20 @@ data:
         if (!existing) {
           existing = document.createElement("a");
           existing.id = RETURN_LINK_ID;
+          var fullLabel = document.createElement("span");
+          fullLabel.className = "suncoast-return-full";
+          var shortLabel = document.createElement("span");
+          shortLabel.className = "suncoast-return-short";
+          shortLabel.textContent = "Return";
+          existing.append(fullLabel, shortLabel);
         }
         existing.href = returnTo;
-        if (existing.textContent !== label) {
-          existing.textContent = label;
+        if (existing.getAttribute("aria-label") !== label) {
+          existing.querySelector(".suncoast-return-full").textContent = label;
+          existing.setAttribute("aria-label", label);
         }
-        existing.setAttribute("aria-label", label);
-
-        var target = document.getElementById(TRANSACTIONS_PAGE_ID);
-        if (!target) {
-          target =
-            document.querySelector(".suncoast-profile-content") ||
-            document.querySelector(".pf-v5-c-page__main-section:last-child") ||
-            findFallbackReturnLinkContainer();
-        }
-        if (target && existing.parentElement !== target) {
-          target.appendChild(existing);
+        if (existing.nextElementSibling !== avatarItem) {
+          avatarItem.parentElement.insertBefore(existing, avatarItem);
         }
       }
 
@@ -4785,6 +4770,7 @@ data:
 
         var headerReturnLink = masthead.querySelector("[data-testid='referrer-link']");
         hideElement(headerReturnLink);
+        ensureReturnToHeaderLink(avatarItem);
       }
 
       function removeAdminConsoleLinks() {
@@ -4988,6 +4974,13 @@ data:
         return (window.location.hash || "").toLowerCase() === TRANSACTIONS_HASH;
       }
 
+      function isCurrentAccountDestination(link) {
+        var destination = parseUrl(link.href);
+        return destination && destination.origin === window.location.origin &&
+          destination.pathname.replace(/\/+$/, "") === window.location.pathname.replace(/\/+$/, "") &&
+          destination.search === window.location.search;
+      }
+
       function configuredBillingOrigin(value) {
         if (typeof value !== "string" || !value) {
           return null;
@@ -5113,14 +5106,24 @@ data:
             link.removeAttribute("aria-current");
           }
         }
-        if (active) {
-          list.querySelectorAll(".pf-v5-c-nav__link").forEach(function (navLink) {
-            if (navLink !== link) {
+        list.querySelectorAll(".pf-v5-c-nav__link").forEach(function (navLink) {
+          if (navLink === link) {
+            return;
+          }
+          if (active) {
+            if (navLink.classList.contains("pf-m-current") || navLink.getAttribute("aria-current") === "page") {
+              navLink.setAttribute("data-suncoast-transactions-was-current", "");
               navLink.classList.remove("pf-m-current");
               navLink.removeAttribute("aria-current");
             }
-          });
-        }
+          } else if (navLink.hasAttribute("data-suncoast-transactions-was-current")) {
+            navLink.removeAttribute("data-suncoast-transactions-was-current");
+            if (isCurrentAccountDestination(navLink)) {
+              navLink.classList.add("pf-m-current");
+              navLink.setAttribute("aria-current", "page");
+            }
+          }
+        });
       }
 
       function ensureNavigationOrder() {
@@ -5183,7 +5186,7 @@ data:
         }
       }
 
-      function bindMobileNavigationClose() {
+      function bindAccountNavigation() {
         var root = document.documentElement;
         if (root.getAttribute("data-suncoast-mobile-nav-bound") === "true") {
           return;
@@ -5194,7 +5197,21 @@ data:
           var link = target && target.closest
             ? target.closest("#page-sidebar a.pf-v5-c-nav__link")
             : null;
-          if (!link || !window.matchMedia("(max-width: 900px)").matches) {
+          if (!link) {
+            return;
+          }
+          if (isTransactionsPage() && !link.closest("#" + TRANSACTIONS_NAV_ID) && event.button === 0 &&
+              !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+              (!link.target || link.target === "_self")) {
+            // Keycloak's router can change history without a hashchange or DOM update.
+            window.requestAnimationFrame(function () {
+              if (isTransactionsPage() && isCurrentAccountDestination(link)) {
+                window.location.hash = "";
+              }
+              scheduleApplyLockdown();
+            });
+          }
+          if (!window.matchMedia("(max-width: 900px)").matches) {
             return;
           }
           window.setTimeout(function () {
@@ -5203,7 +5220,7 @@ data:
               toggle.click();
             }
           }, 0);
-        });
+        }, true);
       }
 
       function renderTransactionsPage() {
@@ -5319,9 +5336,8 @@ data:
         ensureTransactionsNavigation();
         ensureNavigationOrder();
         enhanceNativeAccountPages();
-        bindMobileNavigationClose();
+        bindAccountNavigation();
         renderTransactionsPage();
-        ensureReturnToHeaderLink();
       }
 
       var applyLockdownScheduled = false;
@@ -5542,10 +5558,10 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v12.js
-                path: account/resources/js/account-lockdown-v12.js
-              - key: account-lockdown-v13.css
-                path: account/resources/css/account-lockdown-v13.css
+              - key: account-lockdown-v14.js
+                path: account/resources/js/account-lockdown-v14.js
+              - key: account-lockdown-v15.css
+                path: account/resources/css/account-lockdown-v15.css
               - key: billing-v1.json
                 path: account/resources/public/billing-v1.json
               - key: suncoast-logo-v8.svg
