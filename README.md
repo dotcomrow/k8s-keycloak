@@ -12,11 +12,19 @@ Sessions navigation, read-only identity cards, and the identity-provider role
 panels. The brand deliberately has no link to the Keycloak root or admin
 console.
 
-The Account Console also includes a `Transactions` navigation item implemented
-by `account-lockdown.js`. Until Stripe is integrated, it renders an explicit
-not-yet-available state. No transaction data, Stripe API call, credential, or
-secret is implied by this placeholder; the future Stripe integration should
-replace that view while keeping the route and styling contract.
+The external Account Console exposes subscription actions on the existing
+Profile and Transactions pages. Set `externalBillingOrigin` in the versioned
+`billing-v1.json` theme resource once the approved HTTPS billing endpoint is
+deployed. The origin must be a Suncoast Systems subdomain. Leave the value
+`null` while billing is unavailable.
+
+Review routes to `/profile` on the billing service and cancellation routes to
+`/profile?view=cancel`. Those routes use external-realm single sign-on to
+resolve the current customer. Cancellation requires a separate review and
+confirmation through billing. The Account Console links carry no customer
+identifiers, credentials, or subscription IDs. The internal realm retains its
+existing Account Console views. Bump the resource filename and projection when
+changing the origin so theme caches adopt the new configuration.
 
 `manifests/04-keycloak-configurator.yaml` declaratively selects the theme as
 both `accountTheme` and `loginTheme` for the `internal` and `external` realms.
