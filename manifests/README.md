@@ -28,3 +28,9 @@ What lives where
 - 07-auth-gateway.yaml: dual login callback/auth gateway services (external + internal realms) with DB-backed allowed app config APIs (image from GHCR `keycloak-auth-gateway` repo), plus a pre-deploy schema-guard hook job that normalizes `auth_gateway_allowed_apps.base_urls` before gateway rollouts.
 - 08-auth-gateway-apisix-route.example.yaml: optional APISIX route examples for exposing `login.suncoast.systems` (external realm) and `login-internal.suncoast.systems` (internal realm).
 - 10-auth-gateway-sync-apps.yaml: bootstrap + scheduled sync that reconciles auth-gateway allowed apps from the module registry service.
+
+## Preview billing OIDC client
+
+The Keycloak configurator imports `platform-billing-preview.json` into the external realm and applies its client secret from the Vault-injected `client-secret-platform-billing-preview` file. The client uses the existing external realm browser flow, authorization code with PKCE, and an exact preview callback.
+
+Before syncing, add a version to the Google Secret Manager entry `keycloak-client-secret-platform-billing-preview` and verify the existing sync has populated the `value` field at `secret/data/keycloak-client-secret-platform-billing-preview`. The Vault init container reads that entry during installation, and the billing workload reads the same value.
