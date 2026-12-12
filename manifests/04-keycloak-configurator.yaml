@@ -3097,6 +3097,9 @@ spec:
         vault.hashicorp.com/agent-inject-secret-client-secret-cms-site-internal: "secret/data/keycloak-client-secret-cms-site-internal"
         vault.hashicorp.com/agent-inject-template-client-secret-cms-site-internal: |
           {{- with secret "secret/data/keycloak-client-secret-cms-site-internal" -}}{{ .Data.data.value }}{{- end -}}
+        vault.hashicorp.com/agent-inject-secret-client-secret-platform-billing-preview: "secret/data/keycloak-client-secret-platform-billing-preview"
+        vault.hashicorp.com/agent-inject-template-client-secret-platform-billing-preview: |
+          {{- with secret "secret/data/keycloak-client-secret-platform-billing-preview" -}}{{ .Data.data.value }}{{- end -}}
         vault.hashicorp.com/agent-inject-secret-client-id-cms-site-external: "secret/data/keycloak-client-id-cms-site-external"
         vault.hashicorp.com/agent-inject-template-client-id-cms-site-external: |
           {{- with secret "secret/data/keycloak-client-id-cms-site-external" -}}{{ .Data.data.value }}{{- end -}}

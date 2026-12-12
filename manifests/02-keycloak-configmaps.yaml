@@ -889,6 +889,28 @@ data:
         }
       ]
     }
+  platform-billing-preview.json: |
+    {
+      "clientId": "platform-billing-preview",
+      "name": "Platform Billing Preview",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [
+        "https://billing-preview.suncoast.systems/auth/callback"
+      ],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    }
   cms-site-external.json: |
     {
       "clientId": "<path:secret/data/keycloak-client-id-cms-site-external#value>",
