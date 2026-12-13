@@ -75,11 +75,11 @@ metadata:
 data:
   theme.properties: |
     parent=keycloak.v3
-    styles=css/account-lockdown-v15.css
-    scripts=js/account-lockdown-v14.js
+    styles=css/account-lockdown-v16.css
+    scripts=js/account-lockdown-v15.js
     logo=/public/suncoast-logo-v8.svg
-  billing-v1.json: |
-    { "externalBillingOrigin": null }
+  billing-v2.json: |
+    { "signalPreviewBillingOrigin": "https://billing-preview.suncoast.systems" }
   login-theme.properties: |
     parent=keycloak
     import=common/keycloak
@@ -620,7 +620,7 @@ data:
         color: var(--suncoast-text) !important;
       }
     }
-  account-lockdown-v15.css: |
+  account-lockdown-v16.css: |
     #save-btn,
     #cancel-btn,
     #update-email-btn,
@@ -1703,14 +1703,6 @@ data:
       margin-bottom: 0.45rem !important;
     }
 
-    #suncoast-profile-subscriptions {
-      margin-block: 1rem;
-      padding: clamp(1rem, 2.5vw, 1.5rem);
-      border: 1px solid var(--suncoast-border);
-      border-radius: 0.75rem;
-      background: var(--suncoast-surface);
-    }
-
     [data-suncoast-subscription-controls] p {
       color: var(--suncoast-muted);
     }
@@ -2106,7 +2098,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v14.js: |
+  account-lockdown-v15.js: |
     (function () {
       "use strict";
 
@@ -2170,9 +2162,8 @@ data:
       var TRANSACTIONS_NAV_ID = "suncoast-transactions-nav";
       var TRANSACTIONS_PAGE_ID = "suncoast-transactions-page";
       var TRANSACTIONS_HASH = "#suncoast-transactions";
-      var PROFILE_SUBSCRIPTIONS_ID = "suncoast-profile-subscriptions";
       var billingConfigLoaded = false;
-      var billingOrigin = null;
+      var previewBillingOrigin = null;
       var NOTE_TEXT = "Profile edits are disabled. Update your linked identity provider to change your name, email, or other profile details.";
       var PROFILE_FIELDS = [
         "username",
@@ -5002,7 +4993,7 @@ data:
           return;
         }
         billingConfigLoaded = true;
-        var configUrl = new URL("../public/billing-v1.json", scriptUrl);
+        var configUrl = new URL("../public/billing-v2.json", scriptUrl);
         if (configUrl.origin !== window.location.origin) {
           return;
         }
@@ -5011,7 +5002,7 @@ data:
             return response.ok ? response.json() : null;
           })
           .then(function (config) {
-            billingOrigin = configuredBillingOrigin(config && config.externalBillingOrigin);
+            previewBillingOrigin = configuredBillingOrigin(config && config.signalPreviewBillingOrigin);
             scheduleApplyLockdown();
           })
           .catch(function () {
@@ -5019,26 +5010,44 @@ data:
           });
       }
 
-      function renderSubscriptionControls(card, description) {
+      function renderSubscriptionControls(card) {
         loadBillingConfig();
-        var marker = billingOrigin || "unavailable";
+        var referrer = parseUrl(getQueryParam("referrer_uri"));
+        var billingOrigin = referrer && referrer.origin === "https://research-preview.suncoast.systems"
+          ? previewBillingOrigin : null;
+        var returned = getQueryParam("billing_return");
+        var notices = {
+          checkout: "Stripe returned from checkout. Research access becomes available once payment and enrollment are verified.",
+          "no-subscription": "There is no active Signal preview subscription for this account.",
+          "cancellation-pending": "This subscription is already set to cancel. Open Stripe to see the current status."
+        };
+        var notice = Object.hasOwn(notices, returned) ? notices[returned] : "";
+        var marker = billingOrigin ? billingOrigin + ":" + notice : "unavailable";
         if (card.getAttribute("data-suncoast-subscription-controls") === marker) {
           return;
         }
         card.setAttribute("data-suncoast-subscription-controls", marker);
         var title = document.createElement("h2");
-        title.textContent = "Subscriptions";
+        title.textContent = billingOrigin ? "Signal preview subscription" : "Subscriptions";
         var details = document.createElement("p");
-        details.textContent = billingOrigin ? description : "Subscription management is unavailable.";
+        details.textContent = billingOrigin
+          ? "Review your plan, invoices, and receipts or schedule cancellation in Stripe."
+          : "Subscription management is unavailable.";
         card.replaceChildren(title, details);
         if (!billingOrigin) {
           return;
         }
+        if (notice) {
+          var status = document.createElement("p");
+          status.setAttribute("role", "status");
+          status.textContent = notice;
+          card.appendChild(status);
+        }
         var actions = document.createElement("div");
         actions.className = "suncoast-subscription-actions";
         [
-          { label: "Review subscriptions", path: "/profile", variant: "primary" },
-          { label: "Cancel a subscription", path: "/profile?view=cancel", variant: "secondary" }
+          { label: "Manage subscription and invoices", path: "/transactions/research/manage", variant: "primary" },
+          { label: "Review cancellation", path: "/transactions/research/cancel", variant: "secondary" }
         ].forEach(function (action) {
           var link = document.createElement("a");
           link.className = "pf-v5-c-button pf-m-" + action.variant;
@@ -5047,26 +5056,6 @@ data:
           actions.appendChild(link);
         });
         card.appendChild(actions);
-      }
-
-      function ensureProfileSubscriptions() {
-        var section = document.getElementById(PROFILE_SUBSCRIPTIONS_ID);
-        if (getRealmFromPath() !== "external" || !isPersonalInfoPage()) {
-          if (section) {
-            section.remove();
-          }
-          return;
-        }
-        var summary = document.getElementById(PROFILE_SUMMARY_ID);
-        if (!summary) {
-          return;
-        }
-        if (!section) {
-          section = document.createElement("section");
-          section.id = PROFILE_SUBSCRIPTIONS_ID;
-          summary.insertAdjacentElement("afterend", section);
-        }
-        renderSubscriptionControls(section, "Review your plans, billing dates, or cancellation options.");
       }
 
       function ensureTransactionsNavigation() {
@@ -5269,7 +5258,7 @@ data:
           if (external) {
             page.appendChild(card);
             main.appendChild(page);
-            renderSubscriptionControls(card, "Review subscriptions, invoices, and receipts.");
+            renderSubscriptionControls(card);
             return;
           }
           var empty = document.createElement("div");
@@ -5289,7 +5278,7 @@ data:
           main.appendChild(page);
         }
         if (external) {
-          renderSubscriptionControls(page.querySelector(".suncoast-transactions-card"), "Review subscriptions, invoices, and receipts.");
+          renderSubscriptionControls(page.querySelector(".suncoast-transactions-card"));
         }
       }
 
@@ -5330,7 +5319,6 @@ data:
         lockPersonalInfoFields();
         addReadonlyNote();
         ensureProfileSummary();
-        ensureProfileSubscriptions();
         ensureRolesPanel();
         ensureIdpProfilePanel();
         ensureTransactionsNavigation();
@@ -5558,12 +5546,12 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v14.js
-                path: account/resources/js/account-lockdown-v14.js
-              - key: account-lockdown-v15.css
-                path: account/resources/css/account-lockdown-v15.css
-              - key: billing-v1.json
-                path: account/resources/public/billing-v1.json
+              - key: account-lockdown-v15.js
+                path: account/resources/js/account-lockdown-v15.js
+              - key: account-lockdown-v16.css
+                path: account/resources/css/account-lockdown-v16.css
+              - key: billing-v2.json
+                path: account/resources/public/billing-v2.json
               - key: suncoast-logo-v8.svg
                 path: account/resources/public/suncoast-logo-v8.svg
               - key: suncoast-mark.svg
