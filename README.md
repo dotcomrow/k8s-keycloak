@@ -12,19 +12,15 @@ Sessions navigation, read-only identity cards, and the identity-provider role
 panels. The brand deliberately has no link to the Keycloak root or admin
 console.
 
-The external Account Console exposes subscription actions on the existing
-Profile and Transactions pages. Set `externalBillingOrigin` in the versioned
-`billing-v1.json` theme resource once the approved HTTPS billing endpoint is
-deployed. The origin must be a Suncoast Systems subdomain. Leave the value
-`null` while billing is unavailable.
-
-Review routes to `/profile` on the billing service and cancellation routes to
-`/profile?view=cancel`. Those routes use external-realm single sign-on to
-resolve the current customer. Cancellation requires a separate review and
-confirmation through billing. The Account Console links carry no customer
-identifiers, credentials, or subscription IDs. The internal realm retains its
-existing Account Console views. Bump the resource filename and projection when
-changing the origin so theme caches adopt the new configuration.
+The external Account Console exposes Signal preview subscription actions on its
+Transactions tab when opened from Research preview or returned from Stripe.
+The versioned `billing-v2.json` theme resource identifies the sandbox billing
+origin. The links start a fresh external-realm authorization flow and open
+Stripe's Customer Portal for the signed-in customer's subscription. Stripe
+hosts the invoice history and cancellation confirmation. Links carry no
+customer identifiers, credentials, or subscription IDs. Bump the resource
+filename and projection when changing this configuration so theme caches
+adopt the new value.
 
 `manifests/04-keycloak-configurator.yaml` declaratively selects the theme as
 both `accountTheme` and `loginTheme` for the `internal` and `external` realms.
