@@ -76,7 +76,7 @@ data:
   theme.properties: |
     parent=keycloak.v3
     styles=css/account-lockdown-v16.css
-    scripts=js/account-lockdown-v15.js
+    scripts=js/account-lockdown-v16.js
     logo=/public/suncoast-logo-v8.svg
   billing-v2.json: |
     { "signalPreviewBillingOrigin": "https://billing-preview.suncoast.systems" }
@@ -2098,7 +2098,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v15.js: |
+  account-lockdown-v16.js: |
     (function () {
       "use strict";
 
@@ -4989,11 +4989,11 @@ data:
       }
 
       function loadBillingConfig() {
-        if (billingConfigLoaded || !scriptUrl) {
+        if (billingConfigLoaded) {
           return;
         }
         billingConfigLoaded = true;
-        var configUrl = new URL("../public/billing-v2.json", scriptUrl);
+        var configUrl = new URL("../public/billing-v2.json", import.meta.url);
         if (configUrl.origin !== window.location.origin) {
           return;
         }
@@ -5546,8 +5546,8 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v15.js
-                path: account/resources/js/account-lockdown-v15.js
+              - key: account-lockdown-v16.js
+                path: account/resources/js/account-lockdown-v16.js
               - key: account-lockdown-v16.css
                 path: account/resources/css/account-lockdown-v16.css
               - key: billing-v2.json
