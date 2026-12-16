@@ -22,6 +22,11 @@ customer identifiers, credentials, or subscription IDs. Bump the resource
 filename and projection when changing this configuration so theme caches
 adopt the new value.
 
+The Profile page also includes a **Notification devices** section. It lists
+browsers registered to the account's verified email after the user opens the
+section. It uses the shared GraphQL WebSocket and asynchronous operation bridge.
+The account-only API requires only the existing Keycloak session.
+
 `manifests/04-keycloak-configurator.yaml` declaratively selects the theme as
 both `accountTheme` and `loginTheme` for the `internal` and `external` realms.
 The master realm login theme is intentionally unchanged. The Keycloak

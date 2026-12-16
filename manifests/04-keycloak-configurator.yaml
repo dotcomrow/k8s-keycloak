@@ -457,6 +457,31 @@ data:
       fi
     }
     
+    ensure_account_devices_audience() {
+      local realm="$1"
+      local client_id mapper_id endpoint
+      local audience="suncoast-account-notification-devices"
+      local mapper_name="audience-${audience}"
+      client_id="$(client_uuid "$realm" "account-console")"
+      [ -n "$client_id" ] || return 1
+      mapper_id="$(client_mapper_id "$realm" "$client_id" "$mapper_name")"
+      endpoint="clients/$client_id/protocol-mappers/models"
+      local -a fields=(
+        -s "name=$mapper_name"
+        -s protocol=openid-connect
+        -s protocolMapper=oidc-audience-mapper
+        -s "config.\"included.custom.audience\"=$audience"
+        -s 'config."access.token.claim"=true'
+        -s 'config."id.token.claim"=false'
+      )
+      if [ -n "$mapper_id" ]; then
+        $KCADM update "$endpoint/$mapper_id" -r "$realm" "${fields[@]}" >/dev/null
+      else
+        $KCADM create "$endpoint" -r "$realm" "${fields[@]}" >/dev/null
+      fi
+      refresh_client_mapper_cache "$realm" "$client_id"
+    }
+
     ensure_user_admin() {
       local realm="$1"
       local email="$2"
@@ -2380,6 +2405,8 @@ data:
       # Ensure token scope still contains read/link roles after removing manage-account.
       ensure_client_scope_mapping_client_role "$realm" "account-console" "account" "view-profile"
       ensure_client_scope_mapping_client_role "$realm" "account-console" "account" "manage-account-links"
+      ensure_client_scope "$realm" "account-console" "email"
+      ensure_account_devices_audience "$realm"
     done
     ensure_client_roles "$INTERNAL_REALM" "$DROOLS_WORKBENCH_CLIENT_ID" \
       admin analyst developer user manager process-admin rest-all rest-project

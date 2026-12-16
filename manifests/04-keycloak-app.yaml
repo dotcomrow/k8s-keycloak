@@ -75,8 +75,8 @@ metadata:
 data:
   theme.properties: |
     parent=keycloak.v3
-    styles=css/account-lockdown-v16.css
-    scripts=js/account-lockdown-v16.js
+    styles=css/account-lockdown-v17.css
+    scripts=js/account-lockdown-v17.js
     logo=/public/suncoast-logo-v8.svg
   billing-v2.json: |
     { "signalPreviewBillingOrigin": "https://billing-preview.suncoast.systems" }
@@ -620,7 +620,7 @@ data:
         color: var(--suncoast-text) !important;
       }
     }
-  account-lockdown-v16.css: |
+  account-lockdown-v17.css: |
     #save-btn,
     #cancel-btn,
     #update-email-btn,
@@ -1313,6 +1313,7 @@ data:
     }
 
     #suncoast-profile-summary,
+    #suncoast-notification-devices,
     #suncoast-connected-account-card,
     #suncoast-account-roles-panel,
     #suncoast-transactions-page .suncoast-transactions-card {
@@ -1324,6 +1325,41 @@ data:
 
     #suncoast-profile-summary {
       padding: clamp(1.25rem, 2.5vw, 2rem);
+    }
+
+    #suncoast-notification-devices {
+      margin-top: 1rem;
+      padding: clamp(1rem, 2.5vw, 1.5rem);
+    }
+
+    #suncoast-notification-devices > summary {
+      cursor: pointer;
+      color: var(--suncoast-text);
+      font-size: 1.1rem;
+      font-weight: 650;
+    }
+
+    #suncoast-notification-devices p,
+    .suncoast-notification-device-detail {
+      margin: 0.65rem 0 0;
+      color: var(--suncoast-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .suncoast-notification-device-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .suncoast-notification-device-list li {
+      border-bottom: 1px solid var(--suncoast-border);
+      padding: 0.8rem 0;
+    }
+
+    #suncoast-notification-devices button {
+      min-height: 44px;
+      margin-top: 0.75rem;
     }
 
     .suncoast-profile-intro {
@@ -2098,9 +2134,32 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v16.js: |
+  account-lockdown-v17.js: |
     (function () {
       "use strict";
+
+      var accountDeviceAccessToken = "";
+      var nativeFetch = window.fetch;
+      window.fetch = function (input, options) {
+        // Read the native Account Console session from its own API request.
+        // Keep this token in memory and use it only with the shared GraphQL proxy.
+        try {
+          var address = new URL(input instanceof Request ? input.url : input, window.location.href);
+          if (address.origin === window.location.origin &&
+              address.pathname.replace(/\/$/, "") === "/realms/" + getRealmFromPath() + "/account") {
+            var headers = new Headers(options && options.headers || (input instanceof Request ? input.headers : undefined));
+            var token = (headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+            var claims = parseJwtPayload(token);
+            if (claims.azp === "account-console" && claims.typ === "Bearer" &&
+                claims.iss === window.location.origin + "/realms/" + getRealmFromPath()) {
+              accountDeviceAccessToken = token;
+            }
+          }
+        } catch (error) {
+          // Leave native Account Console requests untouched if token observation fails.
+        }
+        return nativeFetch.apply(window, arguments);
+      };
 
       var scriptUrl = document.currentScript && document.currentScript.src;
       var accountIconUrl = scriptUrl
@@ -5282,6 +5341,164 @@ data:
         }
       }
 
+      var ACCOUNT_DEVICES_ID = "suncoast-notification-devices";
+      var accountDevicesSocket;
+
+      function requestAccountDevices(cursor, complete) {
+        var token = accountDeviceAccessToken;
+        var claims = parseJwtPayload(token);
+        var audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+        if (!token || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now() ||
+            audiences.indexOf("suncoast-account-notification-devices") === -1) {
+          complete(null, "Reload your profile to refresh your session, then try again.");
+          return;
+        }
+        if (claims.email_verified !== true) {
+          complete(null, "Verify your account email to see its notification devices.");
+          return;
+        }
+
+        var requestId = crypto.randomUUID();
+        var socket;
+        try {
+          socket = new WebSocket("wss://cf-suncoast-graphql-proxy.prod.suncoast.systems/graphql", "graphql-transport-ws");
+        } catch (error) {
+          complete(null);
+          return;
+        }
+        accountDevicesSocket = socket;
+        var finished = false;
+        var timeout = window.setTimeout(function () { finish(null); }, 50000);
+
+        function finish(result, message) {
+          if (finished) return;
+          finished = true;
+          window.clearTimeout(timeout);
+          if (accountDevicesSocket === socket) accountDevicesSocket = undefined;
+          socket.close();
+          complete(result, message);
+        }
+
+        function send(type, id, payload) {
+          var message = { type: type, payload: payload };
+          if (id) message.id = id;
+          socket.send(JSON.stringify(message));
+        }
+
+        socket.addEventListener("open", function () {
+          send("connection_init", null, { headers: { Authorization: "Bearer " + token } });
+        });
+        socket.addEventListener("close", function () { finish(null); });
+        socket.addEventListener("error", function () { finish(null); });
+        socket.addEventListener("message", function (event) {
+          var message = safeJsonParse(event.data);
+          if (!message || finished) return;
+          if (message.type === "ping") send("pong", null, message.payload);
+          if (message.type === "connection_ack") {
+            send("subscribe", "request", {
+              query: "mutation AccountNotificationDevices($input: json!) { publish_async_request(input: $input) }",
+              variables: { input: {
+                handler: "account-notification-devices",
+                operation: "list",
+                request_id: requestId,
+                payload: cursor ? { cursor: cursor } : {},
+              } },
+            });
+            return;
+          }
+          if (message.type === "error" || (message.type === "next" && message.payload && message.payload.errors)) {
+            finish(null);
+            return;
+          }
+          if (message.type !== "next" || !message.payload || !message.payload.data) return;
+          if (message.id === "request") {
+            var accepted = message.payload.data.publish_async_request;
+            if (!accepted || accepted.request_id !== requestId) {
+              finish(null);
+              return;
+            }
+            send("subscribe", "result", {
+              query: "subscription AccountNotificationDeviceResult($id: String!) { graphql_client_async_messages(where: {request_id: {_eq: $id}}, limit: 1) { status response_payload } }",
+              variables: { id: requestId },
+            });
+            return;
+          }
+          var rows = message.payload.data.graphql_client_async_messages || [];
+          var result = rows[0];
+          if (result && result.status === "succeeded") {
+            finish(result.response_payload);
+          } else if (result && ["failed", "cancelled", "expired", "dead-lettered"].indexOf(result.status) !== -1) {
+            finish(null);
+          }
+        });
+      }
+
+      function ensureAccountNotificationDevices() {
+        var existing = document.getElementById(ACCOUNT_DEVICES_ID);
+        if (!isPersonalInfoPage()) {
+          if (existing) existing.remove();
+          if (accountDevicesSocket) accountDevicesSocket.close();
+          return;
+        }
+        var profile = document.getElementById(PROFILE_SUMMARY_ID);
+        if (!profile || existing) return;
+
+        var panel = document.createElement("details");
+        panel.id = ACCOUNT_DEVICES_ID;
+        var heading = document.createElement("summary");
+        heading.textContent = "Notification devices";
+        var description = document.createElement("p");
+        description.textContent = "Browsers registered to your account email for Suncoast notifications.";
+        var status = document.createElement("p");
+        status.setAttribute("role", "status");
+        var devices = document.createElement("ul");
+        devices.className = "suncoast-notification-device-list";
+        var more = document.createElement("button");
+        more.type = "button";
+        more.className = "pf-v5-c-button pf-m-secondary";
+        more.hidden = true;
+        var cursor = "";
+        var requested = false;
+
+        function loadPage() {
+          requested = true;
+          more.hidden = true;
+          status.textContent = "Loading notification devices…";
+          requestAccountDevices(cursor, function (result, message) {
+            if (!panel.isConnected) return;
+            if (!result || !Array.isArray(result.devices)) {
+              status.textContent = message || "Notification devices could not be loaded.";
+              more.textContent = "Try again";
+              more.hidden = false;
+              return;
+            }
+            result.devices.forEach(function (device) {
+              var row = document.createElement("li");
+              var name = document.createElement("strong");
+              name.textContent = device.browser || "Browser";
+              var detail = document.createElement("p");
+              detail.className = "suncoast-notification-device-detail";
+              var lastSeen = new Date(device.last_seen_at || "");
+              detail.textContent = [device.site, device.status === "active" ? "Active" : "Inactive",
+                Number.isFinite(lastSeen.getTime()) ? "Last seen " + lastSeen.toLocaleDateString() : ""].filter(Boolean).join(" · ");
+              row.append(name, detail);
+              devices.appendChild(row);
+            });
+            cursor = result.next_cursor || "";
+            status.textContent = devices.children.length ? "" : cursor ? "No matching devices on this page." : "No notification devices are registered to your email.";
+            more.textContent = "Load more devices";
+            more.hidden = !cursor;
+          });
+        }
+
+        panel.addEventListener("toggle", function () {
+          if (panel.open && !requested) loadPage();
+        });
+        more.addEventListener("click", loadPage);
+        panel.append(heading, description, status, devices, more);
+        profile.after(panel);
+      }
+
       function enhanceNativeAccountPages() {
         var authenticatorButton = document.querySelector('[data-testid="otp/create"]');
         if (
@@ -5319,6 +5536,7 @@ data:
         lockPersonalInfoFields();
         addReadonlyNote();
         ensureProfileSummary();
+        ensureAccountNotificationDevices();
         ensureRolesPanel();
         ensureIdpProfilePanel();
         ensureTransactionsNavigation();
@@ -5546,10 +5764,10 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v16.js
-                path: account/resources/js/account-lockdown-v16.js
-              - key: account-lockdown-v16.css
-                path: account/resources/css/account-lockdown-v16.css
+              - key: account-lockdown-v17.js
+                path: account/resources/js/account-lockdown-v17.js
+              - key: account-lockdown-v17.css
+                path: account/resources/css/account-lockdown-v17.css
               - key: billing-v2.json
                 path: account/resources/public/billing-v2.json
               - key: suncoast-logo-v8.svg
