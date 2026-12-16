@@ -75,8 +75,8 @@ metadata:
 data:
   theme.properties: |
     parent=keycloak.v3
-    styles=css/account-lockdown-v17.css
-    scripts=js/account-lockdown-v17.js
+    styles=css/account-lockdown-v18.css
+    scripts=js/account-lockdown-v18.js
     logo=/public/suncoast-logo-v8.svg
   billing-v2.json: |
     { "signalPreviewBillingOrigin": "https://billing-preview.suncoast.systems" }
@@ -620,7 +620,7 @@ data:
         color: var(--suncoast-text) !important;
       }
     }
-  account-lockdown-v17.css: |
+  account-lockdown-v18.css: |
     #save-btn,
     #cancel-btn,
     #update-email-btn,
@@ -2134,7 +2134,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v17.js: |
+  account-lockdown-v18.js: |
     (function () {
       "use strict";
 
@@ -5344,7 +5344,7 @@ data:
       var ACCOUNT_DEVICES_ID = "suncoast-notification-devices";
       var accountDevicesSocket;
 
-      function requestAccountDevices(cursor, complete) {
+      function requestAccountDevices(operation, payload, complete) {
         var token = accountDeviceAccessToken;
         var claims = parseJwtPayload(token);
         var audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
@@ -5354,7 +5354,7 @@ data:
           return;
         }
         if (claims.email_verified !== true) {
-          complete(null, "Verify your account email to see its notification devices.");
+          complete(null, "Verify your account email to manage notification devices.");
           return;
         }
 
@@ -5399,9 +5399,9 @@ data:
               query: "mutation AccountNotificationDevices($input: json!) { publish_async_request(input: $input) }",
               variables: { input: {
                 handler: "account-notification-devices",
-                operation: "list",
+                operation: operation,
                 request_id: requestId,
-                payload: cursor ? { cursor: cursor } : {},
+                payload: payload,
               } },
             });
             return;
@@ -5459,13 +5459,44 @@ data:
         more.hidden = true;
         var cursor = "";
         var requested = false;
+        var busy = false;
+
+        function setBusy(value) {
+          busy = value;
+          more.disabled = value;
+          devices.querySelectorAll("button").forEach(function (button) { button.disabled = value; });
+        }
+
+        function removeDevice(device, row, button, label) {
+          if (busy || !window.confirm("Remove " + label + " from your notification devices?")) return;
+          setBusy(true);
+          status.textContent = "Removing device…";
+          requestAccountDevices("remove", { device_id: device.id }, function (result, message) {
+            if (!panel.isConnected) return;
+            setBusy(false);
+            if (!result || result.removed !== true) {
+              status.textContent = message || "This device could not be removed. Try again.";
+              button.focus();
+              return;
+            }
+            var nextButton = row.nextElementSibling && row.nextElementSibling.querySelector("button");
+            row.remove();
+            status.textContent = !devices.children.length && !cursor
+              ? "Device removed. No notification devices are registered to your email."
+              : "Device removed.";
+            (nextButton || (!more.hidden ? more : heading)).focus();
+          });
+        }
 
         function loadPage() {
+          if (busy) return;
           requested = true;
+          setBusy(true);
           more.hidden = true;
           status.textContent = "Loading notification devices…";
-          requestAccountDevices(cursor, function (result, message) {
+          requestAccountDevices("list", cursor ? { cursor: cursor } : {}, function (result, message) {
             if (!panel.isConnected) return;
+            setBusy(false);
             if (!result || !Array.isArray(result.devices)) {
               status.textContent = message || "Notification devices could not be loaded.";
               more.textContent = "Try again";
@@ -5482,6 +5513,16 @@ data:
               detail.textContent = [device.site, device.status === "active" ? "Active" : "Inactive",
                 Number.isFinite(lastSeen.getTime()) ? "Last seen " + lastSeen.toLocaleDateString() : ""].filter(Boolean).join(" · ");
               row.append(name, detail);
+              if (device.id) {
+                var remove = document.createElement("button");
+                var label = name.textContent + (device.site ? " (" + device.site + ")" : "");
+                remove.type = "button";
+                remove.className = "pf-v5-c-button pf-m-secondary";
+                remove.textContent = "Remove";
+                remove.setAttribute("aria-label", "Remove " + label);
+                remove.addEventListener("click", function () { removeDevice(device, row, remove, label); });
+                row.appendChild(remove);
+              }
               devices.appendChild(row);
             });
             cursor = result.next_cursor || "";
@@ -5764,10 +5805,10 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v17.js
-                path: account/resources/js/account-lockdown-v17.js
-              - key: account-lockdown-v17.css
-                path: account/resources/css/account-lockdown-v17.css
+              - key: account-lockdown-v18.js
+                path: account/resources/js/account-lockdown-v18.js
+              - key: account-lockdown-v18.css
+                path: account/resources/css/account-lockdown-v18.css
               - key: billing-v2.json
                 path: account/resources/public/billing-v2.json
               - key: suncoast-logo-v8.svg
