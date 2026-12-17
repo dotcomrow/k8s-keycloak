@@ -75,8 +75,8 @@ metadata:
 data:
   theme.properties: |
     parent=keycloak.v3
-    styles=css/account-lockdown-v18.css
-    scripts=js/account-lockdown-v18.js
+    styles=css/account-lockdown-v19.css
+    scripts=js/account-lockdown-v19.js
     logo=/public/suncoast-logo-v8.svg
   billing-v2.json: |
     { "signalPreviewBillingOrigin": "https://billing-preview.suncoast.systems" }
@@ -620,7 +620,7 @@ data:
         color: var(--suncoast-text) !important;
       }
     }
-  account-lockdown-v18.css: |
+  account-lockdown-v19.css: |
     #save-btn,
     #cancel-btn,
     #update-email-btn,
@@ -1344,6 +1344,35 @@ data:
       margin: 0.65rem 0 0;
       color: var(--suncoast-muted);
       overflow-wrap: anywhere;
+    }
+
+    .suncoast-notification-routing {
+      display: grid;
+      gap: 0.65rem;
+      padding: 0;
+      margin: 0.9rem 0;
+      border: 0;
+      min-inline-size: 0;
+    }
+
+    .suncoast-notification-routing[hidden],
+    .suncoast-notification-routing label[hidden] {
+      display: none;
+    }
+
+    .suncoast-notification-routing label {
+      display: grid;
+      gap: 0.25rem;
+    }
+
+    .suncoast-notification-routing select {
+      width: 100%;
+      min-height: 44px;
+      padding-inline: 0.55rem;
+      border: 1px solid var(--suncoast-border);
+      border-radius: 0.4rem;
+      background: var(--suncoast-surface);
+      color: var(--suncoast-text);
     }
 
     .suncoast-notification-device-list {
@@ -2134,7 +2163,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v18.js: |
+  account-lockdown-v19.js: |
     (function () {
       "use strict";
 
@@ -5461,10 +5490,63 @@ data:
         var requested = false;
         var busy = false;
 
+        var routing = document.createElement("fieldset");
+        routing.className = "suncoast-notification-routing";
+        routing.hidden = true;
+        var routingLabel = document.createElement("label");
+        var mode = document.createElement("select");
+        routingLabel.append("Send notifications to", mode);
+        mode.add(new Option("Choose a preference", ""));
+        mode.add(new Option("All devices", "all_devices"));
+        mode.add(new Option("Favorite", "favorite_device"));
+        var favoriteLabel = document.createElement("label");
+        var favorite = document.createElement("select");
+        favoriteLabel.append("Favorite device", favorite);
+        favorite.add(new Option("Choose a device", ""));
+        var save = document.createElement("button");
+        save.type = "button";
+        save.className = "pf-v5-c-button pf-m-primary";
+        save.textContent = "Save notification preference";
+        routing.append(routingLabel, favoriteLabel, save);
+        var changed = false;
+        var savedMode = "";
+        var savedFavorite = "";
+
+        function refreshRouting() {
+          routing.hidden = favorite.options.length <= 1;
+          favoriteLabel.hidden = mode.value !== "favorite_device";
+          routing.disabled = busy;
+          save.disabled = busy || !mode.value || (mode.value === "favorite_device" && !favorite.value)
+            || (mode.value === savedMode && (mode.value !== "favorite_device" || favorite.value === savedFavorite));
+        }
+
+        mode.addEventListener("change", function () { changed = true; refreshRouting(); });
+        favorite.addEventListener("change", function () { changed = true; refreshRouting(); });
+        save.addEventListener("click", function () {
+          if (save.disabled) return;
+          var payload = { target: mode.value };
+          if (mode.value === "favorite_device") payload.favorite_device_id = favorite.value;
+          setBusy(true);
+          status.textContent = "Saving notification preference…";
+          requestAccountDevices("set-routing", payload, function (result, message) {
+            if (!panel.isConnected) return;
+            if (result && result.routing_target === payload.target) {
+              savedMode = result.routing_target;
+              if (payload.favorite_device_id) savedFavorite = result.favorite_device_id;
+              changed = false;
+              status.textContent = "Notification preference saved.";
+            } else {
+              status.textContent = message || "This preference could not be saved. Try again.";
+            }
+            setBusy(false);
+          });
+        });
+
         function setBusy(value) {
           busy = value;
           more.disabled = value;
           devices.querySelectorAll("button").forEach(function (button) { button.disabled = value; });
+          refreshRouting();
         }
 
         function removeDevice(device, row, button, label) {
@@ -5481,6 +5563,10 @@ data:
             }
             var nextButton = row.nextElementSibling && row.nextElementSibling.querySelector("button");
             row.remove();
+            var removedOption = Array.from(favorite.options).find(function (option) { return option.value === device.id; });
+            if (removedOption) removedOption.remove();
+            if (savedFavorite === device.id) savedFavorite = "";
+            refreshRouting();
             status.textContent = !devices.children.length && !cursor
               ? "Device removed. No notification devices are registered to your email."
               : "Device removed.";
@@ -5516,6 +5602,13 @@ data:
               if (device.id) {
                 var remove = document.createElement("button");
                 var label = name.textContent + (device.site ? " (" + device.site + ")" : "");
+                if (device.routing_eligible === true) {
+                  favorite.add(new Option(label, device.id));
+                  if (!savedFavorite && device.favorite === true) savedFavorite = device.id;
+                  if (!savedMode && (device.routing_target === "all_devices" || device.routing_target === "favorite_device")) {
+                    savedMode = device.routing_target;
+                  }
+                }
                 remove.type = "button";
                 remove.className = "pf-v5-c-button pf-m-secondary";
                 remove.textContent = "Remove";
@@ -5525,6 +5618,11 @@ data:
               }
               devices.appendChild(row);
             });
+            if (!changed) {
+              mode.value = savedMode;
+              favorite.value = savedFavorite;
+            }
+            refreshRouting();
             cursor = result.next_cursor || "";
             status.textContent = devices.children.length ? "" : cursor ? "No matching devices on this page." : "No notification devices are registered to your email.";
             more.textContent = "Load more devices";
@@ -5536,7 +5634,7 @@ data:
           if (panel.open && !requested) loadPage();
         });
         more.addEventListener("click", loadPage);
-        panel.append(heading, description, status, devices, more);
+        panel.append(heading, description, routing, status, devices, more);
         profile.after(panel);
       }
 
@@ -5805,10 +5903,10 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v18.js
-                path: account/resources/js/account-lockdown-v18.js
-              - key: account-lockdown-v18.css
-                path: account/resources/css/account-lockdown-v18.css
+              - key: account-lockdown-v19.js
+                path: account/resources/js/account-lockdown-v19.js
+              - key: account-lockdown-v19.css
+                path: account/resources/css/account-lockdown-v19.css
               - key: billing-v2.json
                 path: account/resources/public/billing-v2.json
               - key: suncoast-logo-v8.svg
