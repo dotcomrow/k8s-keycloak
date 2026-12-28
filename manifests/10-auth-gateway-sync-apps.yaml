@@ -6,6 +6,121 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "9"
 data:
+  mcp_app_scopes.py: |
+    import re
+    import urllib.parse
+
+    CLIENT_ID = "suncoast-mcp"
+    MANAGED_BY = "suncoast-platform-app-registry"
+    CALLBACK = "http://127.0.0.1:33418/callback"
+    APP_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+
+
+    def app_resources(items, enabled, redirect_entries):
+        resources = {}
+        for app in items:
+            if not isinstance(app, dict) or not enabled(app.get("enabled", True)):
+                continue
+            slug = app.get("slug")
+            origin = app.get("base_url")
+            if not isinstance(slug, str) or not APP_SLUG.fullmatch(slug) or not origin:
+                continue
+            canonical = redirect_entries(origin)
+            if not canonical:
+                continue
+            scope = f"mcp:{slug}"
+            resource = canonical[0] + "/mcp"
+            if scope in resources and resource != resources[scope]:
+                raise ValueError(f"Conflicting MCP resource registration for {slug}")
+            resources[scope] = resource
+        return resources
+
+
+    def reconcile_mcp_client(request_json, realm_admin, token, resources):
+        def request(method, path, body=None):
+            return request_json(method, realm_admin + path, token=token, body=body)[1]
+
+        def client():
+            values = request("GET", "/clients?" + urllib.parse.urlencode({"clientId": CLIENT_ID, "exact": "true"}))
+            matches = [row for row in values if row.get("clientId") == CLIENT_ID]
+            if len(matches) > 1:
+                raise RuntimeError("Duplicate MCP OAuth client")
+            return matches[0] if matches else None
+
+        existing = client()
+        if existing is None:
+            request("POST", "/clients", {
+                "clientId": CLIENT_ID,
+                "name": "Suncoast MCP",
+                "enabled": True,
+                "protocol": "openid-connect",
+                "publicClient": True,
+                "standardFlowEnabled": True,
+                "implicitFlowEnabled": False,
+                "directAccessGrantsEnabled": False,
+                "serviceAccountsEnabled": False,
+                "consentRequired": True,
+                "redirectUris": [CALLBACK],
+                "attributes": {
+                    "pkce.code.challenge.method": "S256",
+                    "suncoast.managed-by": MANAGED_BY,
+                },
+            })
+            existing = client()
+        if not existing or (existing.get("attributes") or {}).get("suncoast.managed-by") != MANAGED_BY:
+            raise RuntimeError("The MCP OAuth client is not managed by the app registry")
+        client_path = "/clients/" + urllib.parse.quote(existing["id"], safe="")
+        scopes = {row["name"]: row for row in request("GET", "/client-scopes")}
+
+        def mapper(name, key, audience):
+            return {
+                "name": name,
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-audience-mapper",
+                "config": {key: audience, "id.token.claim": "false", "access.token.claim": "true"},
+            }
+
+        def ensure_mapper(path, existing_mappers, desired):
+            matches = [row for row in existing_mappers if row.get("name") == desired["name"]]
+            if not matches:
+                request("POST", path, desired)
+            elif any(matches[0].get(key) != value for key, value in desired.items() if key != "config") or any(
+                (matches[0].get("config") or {}).get(key) != value for key, value in desired["config"].items()
+            ):
+                mapper_id = urllib.parse.quote(matches[0]["id"], safe="")
+                request("PUT", f"{path}/{mapper_id}", {"id": matches[0]["id"], **desired})
+
+        attached = {row["id"]: row for row in request("GET", client_path + "/optional-client-scopes")}
+        wanted = set()
+        for scope, resource in sorted(resources.items()):
+            row = scopes.get(scope)
+            if row is None:
+                request("POST", "/client-scopes", {
+                    "name": scope,
+                    "description": f"Use this app's MCP tools at {resource}",
+                    "protocol": "openid-connect",
+                    "attributes": {
+                        "include.in.token.scope": "true",
+                        "display.on.consent.screen": "true",
+                        "suncoast.managed-by": MANAGED_BY,
+                    },
+                })
+                row = next((value for value in request("GET", "/client-scopes") if value["name"] == scope), None)
+            if not row or (row.get("attributes") or {}).get("suncoast.managed-by") != MANAGED_BY:
+                raise RuntimeError("MCP scope is not managed by the app registry")
+            scope_id = urllib.parse.quote(row["id"], safe="")
+            mapper_path = f"/client-scopes/{scope_id}/protocol-mappers/models"
+            existing_mappers = request("GET", mapper_path)
+            ensure_mapper(mapper_path, existing_mappers, mapper("mcp-resource", "included.custom.audience", resource))
+            ensure_mapper(mapper_path, existing_mappers, mapper("graphql-token-exchange", "included.client.audience", "auth-gateway-exchange"))
+            if row["id"] not in attached:
+                request("PUT", f"{client_path}/optional-client-scopes/{scope_id}")
+            wanted.add(row["id"])
+
+        for scope_id, scope in attached.items():
+            if scope_id not in wanted and (scope.get("attributes") or {}).get("suncoast.managed-by") == MANAGED_BY:
+                quoted = urllib.parse.quote(scope_id, safe="")
+                request("DELETE", f"{client_path}/optional-client-scopes/{quoted}")
   sync-auth-gateway-apps.sh: |
     set -eu
 
@@ -239,13 +354,15 @@ data:
     fi
 
     for attempt in $(seq 1 12); do
-      if python3 - "$APPS_FILE" <<'PY'
+      if PYTHONPATH=/scripts python3 - "$APPS_FILE" <<'PY'
     import json
     import os
     import sys
     import urllib.error
     import urllib.parse
     import urllib.request
+
+    from mcp_app_scopes import app_resources, reconcile_mcp_client
 
     apps_path = sys.argv[1]
     keycloak_url = (os.environ.get("KEYCLOAK_URL") or "").strip().rstrip("/")
@@ -333,6 +450,7 @@ data:
             raw = err.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"Keycloak request failed: {method} {url} returned HTTP {err.code}: {raw[:1000]}") from err
 
+    realm_tokens = {}
     for realm in realms:
         _, token_payload = request_json(
             "POST",
@@ -346,6 +464,9 @@ data:
         token = token_payload.get("access_token") if isinstance(token_payload, dict) else ""
         if not token:
             raise RuntimeError(f"Keycloak token response did not contain access_token for realm {realm!r}.")
+
+        realm_admin = f"{keycloak_url}/admin/realms/{urllib.parse.quote(realm, safe='')}"
+        realm_tokens[realm_admin] = (realm, token)
 
         baseline_path = f"{client_config_root}/{realm}/auth-gateway-public.json"
         with open(baseline_path, "r", encoding="utf-8") as baseline_file:
@@ -383,6 +504,19 @@ data:
             body=client,
         )
         print(f"Reconciled Keycloak redirects for realm {realm} ({len(desired_redirects)} entries).")
+
+    try:
+        mcp_resources = app_resources(items, enabled, redirect_entries)
+    except ValueError:
+        print("MCP OAuth scopes skipped: invalid app resource registrations", file=sys.stderr)
+    else:
+        for realm_admin, (realm, token) in realm_tokens.items():
+            try:
+                reconcile_mcp_client(request_json, realm_admin, token, mcp_resources)
+                print(f"Reconciled MCP OAuth scopes for realm {realm} ({len(mcp_resources)} apps).")
+            except (RuntimeError, ValueError, KeyError, TypeError) as error:
+                # Retry MCP on the next registry sync without interrupting browser login.
+                print(f"MCP OAuth scope reconciliation failed for realm {realm}: {type(error).__name__}", file=sys.stderr)
     PY
       then
         echo "keycloak auth gateway redirect sync completed"
