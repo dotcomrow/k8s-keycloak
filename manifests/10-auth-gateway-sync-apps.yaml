@@ -8,6 +8,7 @@ metadata:
 data:
   mcp_app_scopes.py: |
     import re
+    import sys
     import urllib.parse
 
     CLIENT_ID = "suncoast-mcp"
@@ -25,7 +26,11 @@ data:
             origin = app.get("base_url")
             if not isinstance(slug, str) or not APP_SLUG.fullmatch(slug) or not origin:
                 continue
-            canonical = redirect_entries(origin)
+            try:
+                canonical = redirect_entries(origin)
+            except ValueError:
+                print(f"MCP OAuth scope skipped for {slug}: invalid app origin", file=sys.stderr)
+                continue
             if not canonical:
                 continue
             scope = f"mcp:{slug}"

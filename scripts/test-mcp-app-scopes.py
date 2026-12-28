@@ -1,4 +1,6 @@
 import copy
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import unittest
 import urllib.parse
@@ -55,6 +57,23 @@ class FakeKeycloak:
 
 
 class McpAppScopesTest(unittest.TestCase):
+    def test_ineligible_app_origin_does_not_block_other_scopes(self):
+        items = [
+            {"slug": "dev", "base_url": "http://localhost:3000"},
+            {"slug": "internal-preview", "base_url": "https://internal-preview.example.test"},
+        ]
+
+        def redirect_entries(value):
+            if not value.startswith("https://"):
+                raise ValueError("Only HTTPS app URLs can become Keycloak redirects")
+            return [value]
+
+        warnings = StringIO()
+        with redirect_stderr(warnings):
+            resources = functions["app_resources"](items, bool, redirect_entries)
+        self.assertEqual(resources, {"mcp:internal-preview": "https://internal-preview.example.test/mcp"})
+        self.assertIn("scope skipped for dev", warnings.getvalue())
+
     def test_generates_distinct_scopes_and_preserves_manual_clients(self):
         items = [
             {"slug": "internal", "base_url": "https://internal.example.test"},
