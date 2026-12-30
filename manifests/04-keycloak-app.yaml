@@ -2672,8 +2672,8 @@ data:
 
         var parsed = parseUrl(returnTo);
         var label = "Return to Application";
-        if (parsed && parsed.hostname === "research.suncoast.systems") {
-          label = "Return to Research";
+        if (parsed && ["signal.suncoast.systems", "research.suncoast.systems"].includes(parsed.hostname)) {
+          label = "Return to Signal";
         }
 
         if (!existing) {
@@ -5101,7 +5101,8 @@ data:
       function renderSubscriptionControls(card) {
         loadBillingConfig();
         var referrer = parseUrl(getQueryParam("referrer_uri"));
-        var billingOrigin = referrer && referrer.origin === "https://research-preview.suncoast.systems"
+        var signalPreviewOrigins = ["https://signal-preview.suncoast.systems", "https://research-preview.suncoast.systems"];
+        var billingOrigin = referrer && signalPreviewOrigins.includes(referrer.origin)
           ? previewBillingOrigin : null;
         var returned = getQueryParam("billing_return");
         var notices = {
