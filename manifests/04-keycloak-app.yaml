@@ -76,10 +76,10 @@ data:
   theme.properties: |
     parent=keycloak.v3
     styles=css/account-lockdown-v19.css
-    scripts=js/account-lockdown-v19.js
+    scripts=js/account-lockdown-v20.js
     logo=/public/suncoast-logo-v8.svg
-  billing-v2.json: |
-    { "signalPreviewBillingOrigin": "https://billing-preview.suncoast.systems" }
+  billing-v3.json: |
+    { "previewBillingOrigin": "https://billing-preview.suncoast.systems" }
   login-theme.properties: |
     parent=keycloak
     import=common/keycloak
@@ -2163,7 +2163,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v19.js: |
+  account-lockdown-v20.js: |
     (function () {
       "use strict";
 
@@ -2250,8 +2250,8 @@ data:
       var TRANSACTIONS_NAV_ID = "suncoast-transactions-nav";
       var TRANSACTIONS_PAGE_ID = "suncoast-transactions-page";
       var TRANSACTIONS_HASH = "#suncoast-transactions";
-      var billingConfigLoaded = false;
-      var previewBillingOrigin = null;
+      var billingContext = null;
+      var billingManageUrl = null;
       var NOTE_TEXT = "Profile edits are disabled. Update your linked identity provider to change your name, email, or other profile details.";
       var PROFILE_FIELDS = [
         "username",
@@ -2660,6 +2660,15 @@ data:
         return "";
       }
 
+      function returnToLabel(url) {
+        var subdomain = url.hostname.endsWith(".suncoast.systems")
+          ? url.hostname.split(".")[0] : "";
+        var name = subdomain.split("-").filter(Boolean).map(function (word) {
+          return word.charAt(0).toUpperCase() + word.slice(1);
+        }).join(" ");
+        return name ? "Return to " + name : "Return to Application";
+      }
+
       function ensureReturnToHeaderLink(avatarItem) {
         var existing = document.getElementById(RETURN_LINK_ID);
         var returnTo = resolveReturnToUrl();
@@ -2670,11 +2679,7 @@ data:
           return;
         }
 
-        var parsed = parseUrl(returnTo);
-        var label = "Return to Application";
-        if (parsed && parsed.hostname === "research.suncoast.systems") {
-          label = "Return to Research";
-        }
+        var label = returnToLabel(new URL(returnTo));
 
         if (!existing) {
           existing = document.createElement("a");
@@ -5076,13 +5081,17 @@ data:
         return null;
       }
 
-      function loadBillingConfig() {
-        if (billingConfigLoaded) {
+      function loadBillingContext() {
+        var referrer = parseUrl(getQueryParam("referrer_uri"));
+        var appOrigin = referrer && !referrer.username && !referrer.password
+          ? configuredBillingOrigin(referrer.origin) : null;
+        if (billingContext === appOrigin) {
           return;
         }
-        billingConfigLoaded = true;
-        var configUrl = new URL("../public/billing-v2.json", import.meta.url);
-        if (configUrl.origin !== window.location.origin) {
+        billingContext = appOrigin;
+        billingManageUrl = null;
+        var configUrl = new URL("../public/billing-v3.json", import.meta.url);
+        if (!appOrigin || configUrl.origin !== window.location.origin) {
           return;
         }
         fetch(configUrl, { credentials: "same-origin", cache: "no-cache", signal: AbortSignal.timeout(5000) })
@@ -5090,8 +5099,21 @@ data:
             return response.ok ? response.json() : null;
           })
           .then(function (config) {
-            previewBillingOrigin = configuredBillingOrigin(config && config.signalPreviewBillingOrigin);
-            scheduleApplyLockdown();
+            var origin = configuredBillingOrigin(config && config.previewBillingOrigin);
+            if (!origin || billingContext !== appOrigin) {
+              return;
+            }
+            var url = new URL("/transactions/manage", origin);
+            url.searchParams.set("app_origin", appOrigin);
+            return fetch(url, {
+              method: "HEAD", credentials: "omit", cache: "no-store", redirect: "error",
+              signal: AbortSignal.timeout(7000)
+            }).then(function (response) {
+              if (response.status === 204 && billingContext === appOrigin) {
+                billingManageUrl = url;
+                scheduleApplyLockdown();
+              }
+            });
           })
           .catch(function () {
             // Billing configuration is optional for the Account Console.
@@ -5099,30 +5121,27 @@ data:
       }
 
       function renderSubscriptionControls(card) {
-        loadBillingConfig();
-        var referrer = parseUrl(getQueryParam("referrer_uri"));
-        var billingOrigin = referrer && referrer.origin === "https://research-preview.suncoast.systems"
-          ? previewBillingOrigin : null;
+        loadBillingContext();
         var returned = getQueryParam("billing_return");
         var notices = {
-          checkout: "Stripe returned from checkout. Research access becomes available once payment and enrollment are verified.",
-          "no-subscription": "There is no active Signal preview subscription for this account.",
+          checkout: "Stripe returned from checkout. App access becomes available once payment and enrollment are verified.",
+          "no-subscription": "There is no active preview subscription for this account.",
           "cancellation-pending": "This subscription is already set to cancel. Open Stripe to see the current status."
         };
         var notice = Object.hasOwn(notices, returned) ? notices[returned] : "";
-        var marker = billingOrigin ? billingOrigin + ":" + notice : "unavailable";
+        var marker = billingManageUrl ? billingManageUrl.href + ":" + notice : "unavailable";
         if (card.getAttribute("data-suncoast-subscription-controls") === marker) {
           return;
         }
         card.setAttribute("data-suncoast-subscription-controls", marker);
         var title = document.createElement("h2");
-        title.textContent = billingOrigin ? "Signal preview subscription" : "Subscriptions";
+        title.textContent = billingManageUrl ? "Preview subscription" : "Subscriptions";
         var details = document.createElement("p");
-        details.textContent = billingOrigin
+        details.textContent = billingManageUrl
           ? "Review your plan, invoices, and receipts or schedule cancellation in Stripe."
           : "Subscription management is unavailable.";
         card.replaceChildren(title, details);
-        if (!billingOrigin) {
+        if (!billingManageUrl) {
           return;
         }
         if (notice) {
@@ -5134,12 +5153,14 @@ data:
         var actions = document.createElement("div");
         actions.className = "suncoast-subscription-actions";
         [
-          { label: "Manage subscription and invoices", path: "/transactions/research/manage", variant: "primary" },
-          { label: "Review cancellation", path: "/transactions/research/cancel", variant: "secondary" }
+          { label: "Manage subscription and invoices", path: "/transactions/manage", variant: "primary" },
+          { label: "Review cancellation", path: "/transactions/cancel", variant: "secondary" }
         ].forEach(function (action) {
           var link = document.createElement("a");
           link.className = "pf-v5-c-button pf-m-" + action.variant;
-          link.href = billingOrigin + action.path;
+          var destination = new URL(billingManageUrl);
+          destination.pathname = action.path;
+          link.href = destination.href;
           link.textContent = action.label;
           actions.appendChild(link);
         });
@@ -5903,12 +5924,12 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v19.js
-                path: account/resources/js/account-lockdown-v19.js
+              - key: account-lockdown-v20.js
+                path: account/resources/js/account-lockdown-v20.js
               - key: account-lockdown-v19.css
                 path: account/resources/css/account-lockdown-v19.css
-              - key: billing-v2.json
-                path: account/resources/public/billing-v2.json
+              - key: billing-v3.json
+                path: account/resources/public/billing-v3.json
               - key: suncoast-logo-v8.svg
                 path: account/resources/public/suncoast-logo-v8.svg
               - key: suncoast-mark.svg
