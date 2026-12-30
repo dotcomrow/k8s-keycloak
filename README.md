@@ -12,15 +12,18 @@ Sessions navigation, read-only identity cards, and the identity-provider role
 panels. The brand deliberately has no link to the Keycloak root or admin
 console.
 
-The external Account Console exposes Signal preview subscription actions on its
-Transactions tab when opened from Research preview or returned from Stripe.
-The versioned `billing-v2.json` theme resource identifies the sandbox billing
-origin. The links start a fresh external-realm authorization flow and open
-Stripe's Customer Portal for the signed-in customer's subscription. Stripe
-hosts the invoice history and cancellation confirmation. Links carry no
-customer identifiers, credentials, or subscription IDs. Bump the resource
-filename and projection when changing this configuration so theme caches
-adopt the new value.
+The Account Console derives the Return link label from the validated app
+hostname. Its Transactions tab checks the existing sandbox Billing destinations
+against the app origin. Billing uses the current managed app URL and published
+Preview offer from Directus. The versioned `billing-v3.json` theme resource
+identifies the sandbox Billing origin. Deploy Billing's origin-based Transactions
+support before rolling out the theme.
+
+The links start a fresh external-realm authorization flow and open Stripe's
+Customer Portal for the signed-in customer's subscription. Stripe hosts the
+invoice history and cancellation confirmation. Links carry no customer
+identifiers, credentials, or subscription IDs. Bump the resource filename and
+projection when changing this configuration so theme caches adopt the new value.
 
 The Profile page also includes a **Notification devices** section. It lists
 browsers registered to the account's verified email after the user opens the
