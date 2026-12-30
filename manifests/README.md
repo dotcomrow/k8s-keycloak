@@ -34,3 +34,16 @@ What lives where
 The Keycloak configurator imports `platform-billing-preview.json` into the external realm and applies its client secret from the Vault-injected `client-secret-platform-billing-preview` file. The client uses the existing external realm browser flow, authorization code with PKCE, and an exact preview callback.
 
 Before syncing, add a version to the Google Secret Manager entry `keycloak-client-secret-platform-billing-preview` and verify the existing sync has populated the `value` field at `secret/data/keycloak-client-secret-platform-billing-preview`. The Vault init container reads that entry during installation, and the billing workload reads the same value.
+
+## Production billing OIDC client
+
+The external realm also registers `platform-billing-production` with its own
+credential and exact callback `https://billing.suncoast.systems/auth/callback`.
+It uses the external realm browser flow and authorization code with S256 PKCE.
+
+Before synchronizing this manifest, create a version of
+`keycloak-client-secret-platform-billing-production` in Google Secret Manager
+and verify that the sync has populated `value` at
+`secret/data/keycloak-client-secret-platform-billing-production`. The
+configurator reads it during installation. The production billing workload
+must use the same credential when its sign-in routes are enabled.
