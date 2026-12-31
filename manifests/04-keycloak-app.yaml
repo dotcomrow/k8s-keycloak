@@ -5738,7 +5738,7 @@ metadata:
     argocd.argoproj.io/sync-wave: "5"
 spec:
   replicas: 1
-  # Initial schema migration on Yugabyte can be slow and may require multiple retries.
+  # Keycloak waits for the configurator to finish before exposing sign-in.
   # Increase the deadline so ArgoCD doesn't fail sync due to ProgressDeadlineExceeded.
   progressDeadlineSeconds: 3600
   strategy:
@@ -5760,12 +5760,12 @@ spec:
         vault.hashicorp.com/agent-pre-populate: "true"
 
         # DB creds (static role)
-        vault.hashicorp.com/agent-inject-secret-db-username: "yugabyte-db/static-creds/keycloak-app"
+        vault.hashicorp.com/agent-inject-secret-db-username: "secret/data/keycloak/database"
         vault.hashicorp.com/agent-inject-template-db-username: |
-          {{- with secret "yugabyte-db/static-creds/keycloak-app" -}}{{ .Data.username }}{{- end -}}
-        vault.hashicorp.com/agent-inject-secret-db-password: "yugabyte-db/static-creds/keycloak-app"
+          {{- with secret "secret/data/keycloak/database" -}}{{ .Data.data.username }}{{- end -}}
+        vault.hashicorp.com/agent-inject-secret-db-password: "secret/data/keycloak/database"
         vault.hashicorp.com/agent-inject-template-db-password: |
-          {{- with secret "yugabyte-db/static-creds/keycloak-app" -}}{{ .Data.password }}{{- end -}}
+          {{- with secret "secret/data/keycloak/database" -}}{{ .Data.data.password }}{{- end -}}
 
         # Admin creds
         vault.hashicorp.com/agent-inject-secret-keycloak-admin: "secret/data/keycloak/admin"
@@ -5874,13 +5874,8 @@ spec:
           {{- with secret "secret/data/keycloak-client-secret-ollama-service" -}}{{ .Data.data.value }}{{- end -}}
 
         # Linkerd: allow direct Postgres/Vault egress from this pod
-        config.linkerd.io/skip-outbound-ports: "8200,5433"
+        config.linkerd.io/skip-outbound-ports: "8200,22"
 
-        vault.hashicorp.com/agent-inject-secret-vaultadmin: "secret/data/vaultadmin"
-        vault.hashicorp.com/agent-inject-template-vaultadmin: |
-          {{- with secret "secret/data/vaultadmin" -}}
-          {{- if .Data.data.password -}}{{ .Data.data.password }}{{ else }}{{ .Data.data.value }}{{ end -}}
-          {{- end -}}
     spec:
       affinity:
         nodeAffinity:
@@ -5901,6 +5896,8 @@ spec:
         fsGroupChangePolicy: "OnRootMismatch"
 
       volumes:
+        - name: oracle-tunnel-script
+          configMap: { name: keycloak-oracle-tunnel, defaultMode: 365 }
         - name: keycloak-data
           emptyDir: {}
         - name: kc-preflight-sync
@@ -5944,6 +5941,41 @@ spec:
                 path: login/resources/img/suncoast-mark.svg
 
       initContainers:
+        - name: oracle-db-tunnel
+          image: alpine:3.22
+          restartPolicy: Always
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              apk add --no-cache openssh-client netcat-openbsd >/dev/null
+              exec /bin/sh /oracle-tunnel/connect.sh
+          envFrom:
+            - secretRef: { name: keycloak-oracle-tunnel }
+          env:
+            - name: DB_PORT
+              valueFrom:
+                configMapKeyRef: { name: keycloak-database, key: DB_PORT }
+            - name: DB_TUNNEL_USER
+              valueFrom:
+                configMapKeyRef: { name: keycloak-oracle-tunnel, key: DB_TUNNEL_USER }
+            - name: DB_TUNNEL_REMOTE_PORT
+              valueFrom:
+                configMapKeyRef: { name: keycloak-oracle-tunnel, key: DB_TUNNEL_REMOTE_PORT }
+          startupProbe:
+            exec: { command: ["/bin/sh", "-ec", "nc -z -w 2 127.0.0.1 \"$DB_PORT\""] }
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 45
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: oracle-tunnel-script, mountPath: /oracle-tunnel, readOnly: true }
         - name: wait-for-config-job
           image: alpine/k8s:1.31.4
           command: ["/bin/sh","-lc"]
@@ -5974,7 +6006,7 @@ spec:
                 done
               }
 
-              for job in keycloak-vault-k8s-role keycloak-yugabyte-config; do
+              for job in keycloak-vault-k8s-role keycloak-oracle-postgres-bootstrap; do
                 wait_job "$job"
               done
 
@@ -5993,25 +6025,16 @@ spec:
                 configMapKeyRef:
                   name: keycloak-database
                   key: DB_PORT
-            - name: PGMAINTENANCE_DB
-              valueFrom:
-                configMapKeyRef:
-                  name: keycloak-database
-                  key: DB_MAINTENANCE_NAME
             - name: PGDATABASE
               valueFrom:
-                configMapKeyRef:
-                  name: keycloak-database
+                secretKeyRef:
+                  name: keycloak-oracle-database-name
                   key: DB_NAME
             - name: PGSCHEMA
               valueFrom:
                 configMapKeyRef:
                   name: keycloak-database
                   key: DB_SEARCH_PATH
-            - name: PGSCHEMA_OWNER
-              value: "keycloak_app"
-            - name: PGADMIN_USER
-              value: "vaultadmin"
             - name: KC_BOOTSTRAP_MASTER_DIRECT_GRANT
               value: "true"
           command: ["/bin/sh","-lc"]
@@ -6035,50 +6058,26 @@ spec:
                 done
               }
 
-              i=0
-              while [ "$i" -lt 120 ]; do
-                if [ -s /vault/secrets/vaultadmin ]; then break; fi
-                echo "waiting for /vault/secrets/vaultadmin..."
-                i=$((i + 1))
-                sleep 1
-              done
-              if [ ! -s /vault/secrets/vaultadmin ]; then
-                echo "ERROR: /vault/secrets/vaultadmin not found or empty"
-                sleep 3600
-                exit 1
-              fi
-
-              export PGUSER="${PGADMIN_USER}"
-              export PGPASSWORD="$(tr -d '\r\n' < /vault/secrets/vaultadmin)"
+              export PGUSER="$(cat /vault/secrets/db-username)"
+              export PGPASSWORD="$(cat /vault/secrets/db-password)"
+              export PGCONNECT_TIMEOUT=5
+              : "${PGUSER:?Missing Oracle database user}" "${PGPASSWORD:?Missing Oracle database password}"
 
               psql_admin() {
                 local db="$1"
                 shift
-                psql -h "$PGHOST" -p "$PGPORT" -d "$db" "$@"
+                psql -X -w -h "$PGHOST" -p "$PGPORT" -d "$db" "$@"
               }
 
-              maint_db="${PGMAINTENANCE_DB:?Database maintenance name is required}"
-              echo "preflight sidecar: waiting for DB server ${PGHOST}:${PGPORT}..."
-              until psql_admin "$maint_db" -tAc "select 1" >/dev/null 2>&1; do
+              echo "preflight sidecar: waiting for configured Oracle database..."
+              until psql_admin "$PGDATABASE" -tAc "SELECT 1" >/dev/null 2>&1; do
                 sleep 2
               done
-              echo "preflight sidecar: DB reachable (maintenance db=${maint_db})"
-
-              ensure_database() {
-                local exists=""
-                exists="$(psql_admin "$maint_db" -Atc "select 1 from pg_database where datname='${PGDATABASE}';" 2>/dev/null || true)"
-                if [ "$exists" != "1" ]; then
-                  echo "creating database ${PGDATABASE} (owner=${PGSCHEMA_OWNER})..."
-                  retry 10 psql_admin "$maint_db" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${PGDATABASE}\" OWNER \"${PGSCHEMA_OWNER}\";" >/dev/null
-                else
-                  # Best-effort: align DB owner.
-                  psql_admin "$maint_db" -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"${PGDATABASE}\" OWNER TO \"${PGSCHEMA_OWNER}\";" >/dev/null 2>&1 || true
-                fi
-              }
 
               ensure_schema() {
-                ensure_database
-                retry 10 psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS ${PGSCHEMA} AUTHORIZATION ${PGSCHEMA_OWNER}; ALTER SCHEMA ${PGSCHEMA} OWNER TO ${PGSCHEMA_OWNER}; ALTER ROLE ${PGSCHEMA_OWNER} SET search_path = ${PGSCHEMA}; GRANT USAGE, CREATE ON SCHEMA ${PGSCHEMA} TO ${PGSCHEMA_OWNER};" >/dev/null
+                retry 10 psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 -v schema="$PGSCHEMA" >/dev/null <<'SQL'
+              SELECT format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', :'schema', current_user) \gexec
+              SQL
               }
 
               reconcile_liquibase_compat() {
@@ -6239,8 +6238,8 @@ spec:
                   key: DB_PORT
             - name: PGDATABASE
               valueFrom:
-                configMapKeyRef:
-                  name: keycloak-database
+                secretKeyRef:
+                  name: keycloak-oracle-database-name
                   key: DB_NAME
             - name: KC_DB_SCHEMA
               valueFrom:

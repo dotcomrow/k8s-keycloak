@@ -598,18 +598,54 @@ spec:
         vault.hashicorp.com/agent-init-first: "true"
         vault.hashicorp.com/agent-pre-populate: "true"
         vault.hashicorp.com/agent-pre-populate-only: "true"
-        vault.hashicorp.com/agent-inject-secret-db-username: "yugabyte-db/static-creds/keycloak-app"
+        vault.hashicorp.com/agent-inject-secret-db-username: "secret/data/keycloak/database"
         vault.hashicorp.com/agent-inject-template-db-username: |
-          {{- with secret "yugabyte-db/static-creds/keycloak-app" -}}{{ .Data.username }}{{- end -}}
-        vault.hashicorp.com/agent-inject-secret-db-password: "yugabyte-db/static-creds/keycloak-app"
+          {{- with secret "secret/data/keycloak/database" -}}{{ .Data.data.username }}{{- end -}}
+        vault.hashicorp.com/agent-inject-secret-db-password: "secret/data/keycloak/database"
         vault.hashicorp.com/agent-inject-template-db-password: |
-          {{- with secret "yugabyte-db/static-creds/keycloak-app" -}}{{ .Data.password }}{{- end -}}
+          {{- with secret "secret/data/keycloak/database" -}}{{ .Data.data.password }}{{- end -}}
         vault.hashicorp.com/agent-inject-secret-keycloak-configurator-client-secret: "secret/data/keycloak-configurator-client-secret"
         vault.hashicorp.com/agent-inject-template-keycloak-configurator-client-secret: |
           {{- with secret "secret/data/keycloak-configurator-client-secret" -}}{{ .Data.data.value }}{{- end -}}
     spec:
       serviceAccountName: keycloak
       restartPolicy: Never
+      initContainers:
+        - name: oracle-db-tunnel
+          image: alpine:3.22
+          restartPolicy: Always
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              apk add --no-cache openssh-client netcat-openbsd >/dev/null
+              exec /bin/sh /oracle-tunnel/connect.sh
+          envFrom:
+            - secretRef: { name: keycloak-oracle-tunnel }
+          env:
+            - name: DB_PORT
+              valueFrom:
+                configMapKeyRef: { name: keycloak-database, key: DB_PORT }
+            - name: DB_TUNNEL_USER
+              valueFrom:
+                configMapKeyRef: { name: keycloak-oracle-tunnel, key: DB_TUNNEL_USER }
+            - name: DB_TUNNEL_REMOTE_PORT
+              valueFrom:
+                configMapKeyRef: { name: keycloak-oracle-tunnel, key: DB_TUNNEL_REMOTE_PORT }
+          startupProbe:
+            exec: { command: ["/bin/sh", "-ec", "nc -z -w 2 127.0.0.1 \"$DB_PORT\""] }
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 45
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: oracle-tunnel-script, mountPath: /oracle-tunnel, readOnly: true }
       containers:
         - name: sync-apps
           image: postgres:18-alpine
@@ -617,6 +653,7 @@ spec:
           envFrom:
             - configMapRef:
                 name: keycloak-database
+            - secretRef: { name: keycloak-oracle-database-name }
           env:
             - name: REGISTRY_APPS_URL
               value: https://cloudflare-mfe-module-registry-service.suncoast.systems/api/auth/apps?enabled=all&limit=1000
@@ -652,6 +689,8 @@ spec:
               mountPath: /keycloak-client-config/external
               readOnly: true
       volumes:
+        - name: oracle-tunnel-script
+          configMap: { name: keycloak-oracle-tunnel, defaultMode: 365 }
         - name: sync-script
           configMap:
             name: keycloak-auth-gateway-sync-apps-script
@@ -688,18 +727,54 @@ spec:
             vault.hashicorp.com/agent-init-first: "true"
             vault.hashicorp.com/agent-pre-populate: "true"
             vault.hashicorp.com/agent-pre-populate-only: "true"
-            vault.hashicorp.com/agent-inject-secret-db-username: "yugabyte-db/static-creds/keycloak-app"
+            vault.hashicorp.com/agent-inject-secret-db-username: "secret/data/keycloak/database"
             vault.hashicorp.com/agent-inject-template-db-username: |
-              {{- with secret "yugabyte-db/static-creds/keycloak-app" -}}{{ .Data.username }}{{- end -}}
-            vault.hashicorp.com/agent-inject-secret-db-password: "yugabyte-db/static-creds/keycloak-app"
+              {{- with secret "secret/data/keycloak/database" -}}{{ .Data.data.username }}{{- end -}}
+            vault.hashicorp.com/agent-inject-secret-db-password: "secret/data/keycloak/database"
             vault.hashicorp.com/agent-inject-template-db-password: |
-              {{- with secret "yugabyte-db/static-creds/keycloak-app" -}}{{ .Data.password }}{{- end -}}
+              {{- with secret "secret/data/keycloak/database" -}}{{ .Data.data.password }}{{- end -}}
             vault.hashicorp.com/agent-inject-secret-keycloak-configurator-client-secret: "secret/data/keycloak-configurator-client-secret"
             vault.hashicorp.com/agent-inject-template-keycloak-configurator-client-secret: |
               {{- with secret "secret/data/keycloak-configurator-client-secret" -}}{{ .Data.data.value }}{{- end -}}
         spec:
           serviceAccountName: keycloak
           restartPolicy: Never
+          initContainers:
+            - name: oracle-db-tunnel
+              image: alpine:3.22
+              restartPolicy: Always
+              securityContext:
+                runAsUser: 0
+                runAsGroup: 0
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  apk add --no-cache openssh-client netcat-openbsd >/dev/null
+                  exec /bin/sh /oracle-tunnel/connect.sh
+              envFrom:
+                - secretRef: { name: keycloak-oracle-tunnel }
+              env:
+                - name: DB_PORT
+                  valueFrom:
+                    configMapKeyRef: { name: keycloak-database, key: DB_PORT }
+                - name: DB_TUNNEL_USER
+                  valueFrom:
+                    configMapKeyRef: { name: keycloak-oracle-tunnel, key: DB_TUNNEL_USER }
+                - name: DB_TUNNEL_REMOTE_PORT
+                  valueFrom:
+                    configMapKeyRef: { name: keycloak-oracle-tunnel, key: DB_TUNNEL_REMOTE_PORT }
+              startupProbe:
+                exec: { command: ["/bin/sh", "-ec", "nc -z -w 2 127.0.0.1 \"$DB_PORT\""] }
+                periodSeconds: 2
+                timeoutSeconds: 3
+                failureThreshold: 45
+              resources:
+                requests: { cpu: 5m, memory: 16Mi }
+                limits: { memory: 64Mi }
+              volumeMounts:
+                - { name: oracle-tunnel-script, mountPath: /oracle-tunnel, readOnly: true }
           containers:
             - name: sync-apps
               image: postgres:18-alpine
@@ -707,6 +782,7 @@ spec:
               envFrom:
                 - configMapRef:
                     name: keycloak-database
+                - secretRef: { name: keycloak-oracle-database-name }
               env:
                 - name: REGISTRY_APPS_URL
                   value: https://cloudflare-mfe-module-registry-service.suncoast.systems/api/auth/apps?enabled=all&limit=1000
@@ -742,6 +818,8 @@ spec:
                   mountPath: /keycloak-client-config/external
                   readOnly: true
           volumes:
+            - name: oracle-tunnel-script
+              configMap: { name: keycloak-oracle-tunnel, defaultMode: 365 }
             - name: sync-script
               configMap:
                 name: keycloak-auth-gateway-sync-apps-script
