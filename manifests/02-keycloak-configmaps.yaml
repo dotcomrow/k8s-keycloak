@@ -6,10 +6,9 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "1"
 data:
-  DB_HOST: yb-tserver-service.yugabyte.svc.cluster.local
-  DB_PORT: "5433"
-  DB_NAME: keycloak
-  DB_MAINTENANCE_NAME: yugabyte
+  DB_HOST: 127.0.0.1
+  DB_PORT: "15432"
+  DB_REQUIRE_RESTORE: "true"
   DB_SEARCH_PATH: keycloak
   DB_SSLMODE: disable
 ---
