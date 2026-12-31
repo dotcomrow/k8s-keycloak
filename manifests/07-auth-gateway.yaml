@@ -227,7 +227,8 @@ spec:
       annotations:
         reloader.stakater.com/auto: "true"
         linkerd.io/inject: "enabled"
-        config.linkerd.io/skip-outbound-ports: "22"
+        # Vault init runs before the Linkerd proxy is available.
+        config.linkerd.io/skip-outbound-ports: "8200,22"
 
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: "keycloak"
@@ -408,7 +409,8 @@ spec:
       annotations:
         reloader.stakater.com/auto: "true"
         linkerd.io/inject: "enabled"
-        config.linkerd.io/skip-outbound-ports: "22"
+        # Vault init runs before the Linkerd proxy is available.
+        config.linkerd.io/skip-outbound-ports: "8200,22"
 
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: "keycloak"
