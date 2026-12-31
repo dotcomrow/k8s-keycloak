@@ -5756,7 +5756,7 @@ spec:
         # Vault agent for secret files
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: "keycloak"
-        vault.hashicorp.com/agent-init-first: "true"
+        vault.hashicorp.com/agent-init-first: "false"
         vault.hashicorp.com/agent-pre-populate: "true"
 
         # DB creds (static role)
