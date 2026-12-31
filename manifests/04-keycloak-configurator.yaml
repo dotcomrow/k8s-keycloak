@@ -6,6 +6,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "4"
 data:
+  reconcile-restored-baseline: "false"
   configure.sh: |
     set -euo pipefail
     
@@ -72,6 +73,44 @@ data:
     on_err(){ code=$?; echo "Configurator error (exit $code) at line ${BASH_LINENO[0]}: ${BASH_COMMAND:-unknown}"; exit "$code"; }
     trap on_err ERR
     fatal(){ echo "❌ $*"; exit 1; }
+
+    APP_REDIRECT_RECONCILER_CLIENT_ID="keycloak-app-redirect-reconciler"
+
+    verify_restored_realm() {
+      local realm="$1"
+      local secret="$2"
+      local client client_rows attempt
+
+      for ((attempt=1; attempt<=12; attempt++)); do
+        if "$KCADM" config credentials --server "$SERVER" --realm "$realm" \
+          --client "$APP_REDIRECT_RECONCILER_CLIENT_ID" --secret "$secret" >/dev/null 2>&1; then
+          break
+        fi
+        sleep 5
+      done
+      [ "$attempt" -le 12 ] || fatal "The restored redirect reconciler cannot sign in to $realm"
+
+      for client in auth-gateway-public auth-gateway-exchange; do
+        client_rows="$("$KCADM" get clients -r "$realm" -q "clientId=$client" \
+          --fields clientId,enabled --format csv --noquotes)" ||
+          fatal "Unable to verify the restored $realm client $client"
+        grep -Fxq "$client,true" <<< "$client_rows" ||
+          fatal "The restored $realm client $client is missing or disabled"
+      done
+      echo "Restored Keycloak realm $realm is ready for gateway reconciliation."
+    }
+
+    case "$DB_REQUIRE_RESTORE/$RECONCILE_RESTORED_BASELINE" in
+      true/false)
+        restored_secret="$(cat /vault/secrets/keycloak-configurator-client-secret)"
+        [ -n "$restored_secret" ] || fatal "Missing redirect reconciler credential"
+        verify_restored_realm "$INTERNAL_REALM" "$restored_secret"
+        verify_restored_realm "$EXTERNAL_REALM" "$restored_secret"
+        exit 0
+        ;;
+      false/false|false/true|true/true) ;;
+      *) fatal "Restore and reconciliation settings must be true or false" ;;
+    esac
     
     for f in /vault/secrets/keycloak-admin \
              /vault/secrets/github-client-id \
@@ -102,8 +141,6 @@ data:
     INTERNAL_REALM_ROLES_RAW="${KEYCLOAK_INTERNAL_REALM_ROLES:-}"
     CONFIG_CLIENT_ID="keycloak-configurator"
     CONFIG_CLIENT_SECRET="$(cat /vault/secrets/keycloak-configurator-client-secret 2>/dev/null || true)"
-    APP_REDIRECT_RECONCILER_CLIENT_ID="keycloak-app-redirect-reconciler"
-    CONFIGURATOR_DELETE_CLIENT="${CONFIGURATOR_DELETE_CLIENT:-false}"
     CLIENT_SECRET_MAP_FILE="/vault/secrets/client-secrets"
     CLIENT_SECRET_DIR="/vault/secrets"
     CLIENT_SECRET_PREFIX="client-secret-"
@@ -3014,13 +3051,6 @@ data:
     # cookie checks are evaluated before any IdP redirect logic.
     set_client_flow_override "$EXTERNAL_REALM" "account-console" "browser"
     
-    if [ "$CONFIGURATOR_DELETE_CLIENT" = "true" ]; then
-      CID=$($KCADM get clients -r "$ADMIN_REALM" -q "clientId=$CONFIG_CLIENT_ID" --fields id --format csv 2>/dev/null | tail -n1 || true)
-      if [ -n "${CID:-}" ]; then
-        $KCADM delete "clients/$CID" -r "$ADMIN_REALM" || true
-      fi
-    fi
-    
     log_progress "Configurator script reached finalization."
     echo "✔ Configurator finished."
     
@@ -3199,11 +3229,21 @@ spec:
       # Retry container execution in the same Pod until it succeeds.
       restartPolicy: OnFailure
       containers:
-        # --- One-time configuration sidecar (IdPs + flows + attach providers) ---
+        # Verify a restored baseline or configure an explicitly selected full baseline.
         - name: keycloak-configurator
           image: ghcr.io/dotcomrow/keycloak-image:26.6.2
           imagePullPolicy: Always
           env:
+            - name: DB_REQUIRE_RESTORE
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_REQUIRE_RESTORE
+            - name: RECONCILE_RESTORED_BASELINE
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-configurator-script
+                  key: reconcile-restored-baseline
             - name: KEYCLOAK_REALM
               value: "external"
             - name: KEYCLOAK_INTERNAL_REALM
