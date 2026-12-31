@@ -1,39 +1,43 @@
 # Keycloak deployment configuration
 
-The startup manifests provision the database and Vault roles, then start
-Keycloak and run the configurator. The public readiness gate waits for that
-whole job. The configurator currently reapplies the realms, providers, browser
-flows, claims, service-account roles, clients, and token-exchange policy. A
-theme-only rollout also triggered that full job. On December 30 the measured
-job took about 59 minutes, during which sign-in returned 503.
+The startup manifests provision Vault roles and Oracle PostgreSQL before
+starting Keycloak. Keycloak and both gateways use the same database. Keep the
+early Vault and database Jobs, the readiness gate, and the gateway registry
+reconciler in GitOps.
 
-## First cleanup
+## Rebuild with a retained database
 
-- The Keycloak deployment, both auth gateways, the database schema guard, and
-  the redirect jobs now share the `keycloak-database` ConfigMap. The values
-  still target the existing database. Vault supplies credentials.
-- The startup wrapper can retry database preparation and Keycloak startup.
-  Schema and database resets are absent from the wrapper and sidecar.
-- The two public gateway client baselines no longer enumerate Signal's old
-  Research hostnames. App callback origins are taken from the app registry.
-  The shared auth gateway callback and existing development and legacy entries
-  remain accounted for in the baseline.
+Keep `keycloak-database.DB_REQUIRE_RESTORE` set to `"true"` when rebuilding
+Kubernetes and retaining or restoring Oracle PostgreSQL. Restore the platform's
+Vault inputs before syncing Keycloak, including the Secret Manager entry
+`keycloak-admin-credentials` with the current administrator username and
+password. The Vault bootstrap restores the legacy administrator record when
+it is missing. The Oracle bootstrap reapplies its database grants. The restore
+guard verifies the database engine, Keycloak schema and application realms,
+and gateway registry.
 
-The Vault namespace still has its own Yugabyte provisioning job. It uses a
-separate credential scope and provides prerequisites for a fresh install.
-Move that work into the database install step when introducing a supported
-PostgreSQL provider. The schema guard and app-registration SQL currently
-assume the logical `keycloak` schema.
+The wave-5 Job uses the stored redirect reconciler credential in each
+configured realm and checks that the public and exchange gateway clients are
+enabled. The public readiness gate still waits for this Job. The scheduled
+registry Job reads the approved apps from Directus and reconciles their
+callback origins and MCP clients.
 
-## Bootstrap and steady-state reconciliation
+## Empty database and approved baseline changes
 
-The installer supplies the Keycloak database endpoint and credentials, the
-Vault role and trust material, the realm identities and issuer, the clients
-needed to access Internal, and a recovery administrator. Keep those inputs in
-GitOps and Vault so recovery works when Directus or Internal is unavailable.
-Keycloak should manage its own schema migrations. Move the remaining direct SQL
-administrator and Liquibase repairs into explicit, reviewed recovery runbooks
-once the service-account configuration works on a restored database.
+Set `keycloak-database.DB_REQUIRE_RESTORE` to `"false"` for an intentional
+empty installation. The startup preflight creates the schema. Keycloak
+initializes its tables and creates the initial administrator using the
+Vault-provided identity. The full configurator then seeds the
+application realms, identity providers, clients, flows, permissions, and
+claim mappings. Confirm application sign-in and back up the resulting
+database before switching to restore-required mode.
+
+For an approved change to the baseline of an initialized database, set
+`keycloak-configurator-script.reconcile-restored-baseline` to `"true"` and
+sync the Job. Reset it to `"false"` after verification. Keep the restore
+guard enabled throughout. An unavailable administrator or a mismatched Vault
+credential needs a reviewed recovery, using the supported Keycloak
+administrative tools. [Keycloak admin recovery](https://www.keycloak.org/server/bootstrap-admin-recovery)
 
 Use the Keycloak Admin API for day-to-day reconciliation. The existing
 app-registry reconciler already handles managed callback origins and MCP
@@ -42,13 +46,6 @@ saved app and channel settings. Reconcile the other integration-owned records
 with a realm-scoped workload identity, recording the applied revision and
 errors. Keep a durable last-applied revision so a Directus interruption cannot
 remove access or erase the active configuration.
-
-Split readiness along the same boundary. A new install must verify the
-essential clients, service accounts, and authentication policy before opening
-public traffic. A theme or branding rollout on an initialized deployment
-should keep the existing applied policy available while optional integration
-changes reconcile separately. Test bootstrap, restart, and provider outages on
-an isolated deployment before relaxing the current gate.
 
 ## Internal configuration
 

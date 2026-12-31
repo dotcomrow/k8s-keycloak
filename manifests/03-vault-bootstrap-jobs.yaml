@@ -1,34 +1,6 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: copy-keycloak-vault-root-token
-  namespace: vault
-  annotations:
-    argocd.argoproj.io/sync-wave: "2"
-spec:
-  backoffLimit: 0
-  template:
-    metadata:
-      annotations:
-        linkerd.io/inject: disabled
-    spec:
-      serviceAccountName: default
-      restartPolicy: Never
-      containers:
-        - name: copy-secret
-          image: alpine/k8s:1.31.4
-          command: ["/bin/sh","-c"]
-          args:
-            - |
-              echo "🔁 Copying 'vault-root-token' from vault → keycloak..."
-              kubectl get secret vault-root-token -n vault -o yaml | \
-                sed 's/namespace: vault/namespace: keycloak/' | \
-                kubectl apply -f -
-              echo "✅ Secret copied successfully."
----
-apiVersion: batch/v1
-kind: Job
-metadata:
   name: keycloak-vault-k8s-role
   namespace: vault
   annotations:
@@ -68,6 +40,31 @@ spec:
                 sleep 2
               done
               export VAULT_TOKEN="$(cat /vault-token/VAULT_TOKEN)"
+
+              # Rehydrate the legacy admin path used by platform workloads after a Vault rebuild.
+              # Keep an existing record and never generate a replacement password for a restored database.
+              umask 077
+              apk add --no-cache jq >/dev/null
+              if vault kv get -format=json secret/keycloak/admin >/tmp/keycloak-admin.json 2>/dev/null; then
+                admin_present=true
+              else
+                if ! vault kv get -format=json secret/keycloak-admin-credentials >/tmp/keycloak-admin.json; then
+                  echo "Missing Keycloak administrator credential. Sync keycloak-admin-credentials from Secret Manager." >&2
+                  exit 1
+                fi
+                admin_present=false
+              fi
+
+              jq -ce '
+                .data.data
+                | if (.value | type) == "string" then (.value | fromjson) else . end
+                | {username, password}
+                | select(all(.[]; type == "string" and length > 0))
+              ' /tmp/keycloak-admin.json >/tmp/keycloak-admin-fields.json
+              if [ "$admin_present" = false ]; then
+                vault kv put -cas=0 secret/keycloak/admin @/tmp/keycloak-admin-fields.json >/dev/null
+              fi
+              rm -f /tmp/keycloak-admin.json /tmp/keycloak-admin-fields.json
 
               vault policy write "keycloak" - <<'EOF'
               path "secret/data/keycloak/database"                { capabilities = ["read"] }

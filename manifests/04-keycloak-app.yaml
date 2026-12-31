@@ -6035,8 +6035,6 @@ spec:
                 configMapKeyRef:
                   name: keycloak-database
                   key: DB_SEARCH_PATH
-            - name: KC_BOOTSTRAP_MASTER_DIRECT_GRANT
-              value: "true"
           command: ["/bin/sh","-lc"]
           args:
             - |
@@ -6080,47 +6078,6 @@ spec:
               SQL
               }
 
-              reconcile_liquibase_compat() {
-                # Keycloak Liquibase may try to drop legacy constraint UK_RU8... during
-                # 2.5.0-unicode-other-dbs even when it does not exist in partially-migrated DBs.
-                # Add a no-op placeholder constraint only when needed so the migration can proceed.
-                local legacy_constraint="uk_ru8tt6t700s9v50bu18ws5ha6"
-                local changeset_id="2.5.0-unicode-other-dbs"
-                local changeset_author="hmlnarik@redhat.com"
-
-                psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 <<SQL
-                DO \$\$
-                BEGIN
-                  IF to_regclass('${PGSCHEMA}.user_entity') IS NULL THEN
-                    RETURN;
-                  END IF;
-
-                  IF to_regclass('${PGSCHEMA}.databasechangelog') IS NOT NULL
-                     AND EXISTS (
-                       SELECT 1
-                       FROM ${PGSCHEMA}.databasechangelog
-                       WHERE id = '${changeset_id}'
-                         AND author = '${changeset_author}'
-                     ) THEN
-                    RETURN;
-                  END IF;
-
-                  IF NOT EXISTS (
-                    SELECT 1
-                    FROM pg_constraint c
-                    JOIN pg_class t ON t.oid = c.conrelid
-                    JOIN pg_namespace n ON n.oid = t.relnamespace
-                    WHERE n.nspname = '${PGSCHEMA}'
-                      AND t.relname = 'user_entity'
-                      AND lower(c.conname) = lower('${legacy_constraint}')
-                  ) THEN
-                    EXECUTE 'ALTER TABLE ${PGSCHEMA}.user_entity ADD CONSTRAINT ${legacy_constraint} CHECK (1=1)';
-                  END IF;
-                END
-                \$\$;
-              SQL
-              }
-
               mkdir -p "$sync_dir"
               echo "ok" > "${sync_dir}/sidecar-ready"
 
@@ -6134,40 +6091,7 @@ spec:
                 echo "preflight request received: ${req}"
 
                 ensure_schema
-                reconcile_liquibase_compat
-
-                # The bootstrap administrator repair is only meaningful for an existing realm.
-                realm_table="$(psql_admin "$PGDATABASE" -Atc "select to_regclass('${PGSCHEMA}.realm');" 2>/dev/null || true)"
-                realm_rows="0"
-                if [ -n "${realm_table:-}" ] && [ "${realm_table}" != "null" ]; then
-                  realm_rows="$(psql_admin "$PGDATABASE" -Atc "select count(*) from ${PGSCHEMA}.realm;" 2>/dev/null || echo 0)"
-                  realm_rows="${realm_rows:-0}"
-                fi
-
-                # Best-effort: keep master direct-grant enabled for the configurator bootstrap.
-                if [ "${KC_BOOTSTRAP_MASTER_DIRECT_GRANT:-true}" = "true" ] && [ "${realm_rows}" != "0" ]; then
-                  admin_user="admin"
-                  if [ -s /vault/secrets/keycloak-admin ]; then
-                    . /vault/secrets/keycloak-admin
-                    admin_user="${KEYCLOAK_ADMIN:-admin}"
-                  fi
-
-                  realm_id="$(psql_admin "$PGDATABASE" -Atc "select id from ${PGSCHEMA}.realm where name='master' limit 1;" 2>/dev/null || true)"
-                  if [ -n "${realm_id:-}" ]; then
-                    psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 \
-                      -c "UPDATE ${PGSCHEMA}.user_entity SET enabled=true WHERE realm_id='${realm_id}' AND username='${admin_user}';" >/dev/null 2>&1 || true
-                    psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 \
-                      -c "UPDATE ${PGSCHEMA}.client SET direct_access_grants_enabled=true WHERE realm_id='${realm_id}' AND client_id='admin-cli';" >/dev/null 2>&1 || true
-
-                    dg_id="$(psql_admin "$PGDATABASE" -Atc "select id from ${PGSCHEMA}.authentication_flow where realm_id='${realm_id}' and lower(alias) in ('direct grant','direct grant flow','direct-grant') limit 1;" 2>/dev/null || true)"
-                    if [ -n "${dg_id:-}" ]; then
-                      psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 \
-                        -c "UPDATE ${PGSCHEMA}.realm SET direct_grant_flow='${dg_id}' WHERE id='${realm_id}';" >/dev/null 2>&1 || true
-                    fi
-                  fi
-                fi
-
-                printf 'realm_rows=%s ts=%s\n' "${realm_rows}" "$(date -u +%FT%TZ)" > "${done_file}" || true
+                date -u +%FT%TZ > "$done_file"
                 rm -f "$req_file"
               done
           volumeMounts:
@@ -6221,6 +6145,11 @@ spec:
             - containerPort: 9000
               name: management
           env:
+            - name: DB_REQUIRE_RESTORE
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_REQUIRE_RESTORE
             - name: KEYCLOAK_REALM
               value: "external"
             # DB
@@ -6294,8 +6223,13 @@ spec:
               set -euo pipefail
               mkdir -p /opt/keycloak/data/log
 
-              # Admin + DB creds from Vault agent
-              source /vault/secrets/keycloak-admin
+              # Keycloak bootstraps the first administrator only on a new database.
+              if [ "$DB_REQUIRE_RESTORE" = false ]; then
+                source /vault/secrets/keycloak-admin
+                export KC_BOOTSTRAP_ADMIN_USERNAME="${KEYCLOAK_ADMIN:?}"
+                export KC_BOOTSTRAP_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:?}"
+              fi
+              unset KEYCLOAK_ADMIN KEYCLOAK_ADMIN_PASSWORD
               export KC_DB_USERNAME="$(cat /vault/secrets/db-username)"
               export KC_DB_PASSWORD="$(cat /vault/secrets/db-password)"
 
