@@ -16,7 +16,8 @@ spec:
         linkerd.io/inject: disabled
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: keycloak
-        vault.hashicorp.com/agent-init-first: "true"
+        # Append Vault init so the injector preserves the Oracle native sidecar restart policy.
+        vault.hashicorp.com/agent-init-first: "false"
         vault.hashicorp.com/agent-pre-populate-only: "true"
         vault.hashicorp.com/agent-inject-secret-db-username: secret/data/keycloak/database
         vault.hashicorp.com/agent-inject-template-db-username: |

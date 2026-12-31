@@ -85,7 +85,7 @@ spec:
         linkerd.io/inject: "disabled"
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: "keycloak"
-        vault.hashicorp.com/agent-init-first: "true"
+        vault.hashicorp.com/agent-init-first: "false"
         vault.hashicorp.com/agent-pre-populate: "true"
         vault.hashicorp.com/agent-pre-populate-only: "true"
         vault.hashicorp.com/agent-inject-secret-db-username: "secret/data/keycloak/database"
@@ -231,7 +231,7 @@ spec:
 
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: "keycloak"
-        vault.hashicorp.com/agent-init-first: "true"
+        vault.hashicorp.com/agent-init-first: "false"
         vault.hashicorp.com/agent-pre-populate: "true"
 
         vault.hashicorp.com/agent-inject-secret-db-username: "secret/data/keycloak/database"
@@ -412,7 +412,7 @@ spec:
 
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: "keycloak"
-        vault.hashicorp.com/agent-init-first: "true"
+        vault.hashicorp.com/agent-init-first: "false"
         vault.hashicorp.com/agent-pre-populate: "true"
 
         vault.hashicorp.com/agent-inject-secret-db-username: "secret/data/keycloak/database"
