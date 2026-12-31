@@ -1,0 +1,126 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-oracle-postgres-bootstrap
+  namespace: vault
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: Replace=true,Force=true
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: bootstrap
+          image: hashicorp/vault:1.15.4
+          env:
+            - { name: VAULT_ADDR, value: "http://vault.vault.svc.cluster.local:8200" }
+            - { name: DATABASE_NAME, value: "keycloak" }
+            - { name: DATABASE_OWNER, value: "keycloak_app" }
+            - { name: DATABASE_BACKUP_USER, value: "keycloak_backup" }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              set -eu
+              umask 077
+              apk add --no-cache jq openssh-client openssl >/dev/null
+              export VAULT_TOKEN="$(cat /vault-token/VAULT_TOKEN)"
+              for identifier in "$DATABASE_NAME" "$DATABASE_OWNER" "$DATABASE_BACKUP_USER"; do
+                printf '%s' "$identifier" | grep -Eq '^[a-z][a-z0-9_]{0,47}$'
+              done
+              test "$DATABASE_OWNER" != "$DATABASE_BACKUP_USER"
+
+              ensure_vault_credential() {
+                path="$1"
+                username="$2"
+                if ! vault kv get -format=json "$path" >/tmp/database.json; then
+                  # CAS 0 permits the initial create only. An outage cannot replace a password.
+                  jq -n --arg database "$DATABASE_NAME" --arg username "$username" \
+                    --arg password "$(openssl rand -hex 32)" \
+                    '{database:$database,username:$username,password:$password}' \
+                    | vault kv put -cas=0 "$path" - >/dev/null
+                  vault kv get -format=json "$path" >/tmp/database.json
+                fi
+                jq -er --arg database "$DATABASE_NAME" --arg username "$username" \
+                  '.data.data | select(.database == $database and .username == $username)
+                    | .password | select(type == "string" and test("^[a-f0-9]{64}$"))' \
+                  /tmp/database.json
+              }
+              password="$(ensure_vault_credential secret/keycloak/database "$DATABASE_OWNER")"
+              backup_password="$(ensure_vault_credential secret/keycloak/database-backup "$DATABASE_BACKUP_USER")"
+              rm -f /tmp/database.json
+
+              tunnel_host="$(vault kv get -field=value secret/directus_db_ssh_tunnel_host)"
+              vault kv get -field=value secret/directus_db_ssh_private_key_b64 | base64 -d >/tmp/oracle-ssh-key
+              vault kv get -field=value secret/directus_db_ssh_known_hosts >/tmp/oracle-known-hosts
+              test -s /tmp/oracle-ssh-key
+              test -s /tmp/oracle-known-hosts
+
+              oracle_ssh() {
+                ssh -i /tmp/oracle-ssh-key -o IdentitiesOnly=yes -o BatchMode=yes \
+                  -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
+                  -o UserKnownHostsFile=/tmp/oracle-known-hosts "$@"
+              }
+              ssh_user=
+              for candidate in directus_tunnel ubuntu opc; do
+                if oracle_ssh "$candidate@$tunnel_host" 'sudo -n -u postgres true' >/dev/null 2>&1; then
+                  ssh_user="$candidate"
+                  break
+                fi
+              done
+              test -n "$ssh_user"
+
+              {
+                printf '\\set database %s\n\\set owner %s\n\\set password %s\n' \
+                  "$DATABASE_NAME" "$DATABASE_OWNER" "$password"
+                printf '\\set backup_user %s\n\\set backup_password %s\n' "$DATABASE_BACKUP_USER" "$backup_password"
+                cat <<'SQL'
+              SELECT COALESCE((
+                SELECT pg_get_userbyid(datdba) = :'owner' FROM pg_database WHERE datname = :'database'
+              ), true) AS expected_owner \gset
+              \if :expected_owner
+              \else
+              \echo Unexpected existing Keycloak database owner
+              \quit
+              \endif
+              SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'owner')
+                THEN format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 65 PASSWORD %L', :'owner', :'password')
+                ELSE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 65 PASSWORD %L', :'owner', :'password')
+              END \gexec
+              SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'backup_user')
+                THEN format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 3 PASSWORD %L', :'backup_user', :'backup_password')
+                ELSE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 3 PASSWORD %L', :'backup_user', :'backup_password')
+              END \gexec
+              SELECT format('CREATE DATABASE %I WITH OWNER %I TEMPLATE template0 ENCODING %L', :'database', :'owner', 'UTF8')
+                WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'database') \gexec
+              SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'database') \gexec
+              SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'database', :'backup_user') \gexec
+              \connect :database
+              SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT USAGE ON SCHEMAS TO %I', :'owner', :'backup_user') \gexec
+              SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT SELECT ON TABLES TO %I', :'owner', :'backup_user') \gexec
+              SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT SELECT ON SEQUENCES TO %I', :'owner', :'backup_user') \gexec
+              SELECT format('GRANT USAGE ON SCHEMA %I TO %I', nspname, :'backup_user')
+                FROM pg_namespace WHERE nspname = 'keycloak' \gexec
+              SELECT format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO %I', nspname, :'backup_user')
+                FROM pg_namespace WHERE nspname = 'keycloak' \gexec
+              SELECT format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I', nspname, :'backup_user')
+                FROM pg_namespace WHERE nspname = 'keycloak' \gexec
+              \echo KEYCLOAK_DATABASE_READY
+              SQL
+              } | oracle_ssh "$ssh_user@$tunnel_host" \
+                'sudo -n -u postgres psql -XqAt -d postgres -v ON_ERROR_STOP=1 -v VERBOSITY=terse' >/tmp/provisioning-result
+              grep -qx KEYCLOAK_DATABASE_READY /tmp/provisioning-result
+
+              # The restore creates the schema. Fresh installs let Keycloak create Liquibase tables.
+              echo "Oracle PostgreSQL database and durable Vault credentials are ready."
+          volumeMounts:
+            - { name: vault-token, mountPath: /vault-token, readOnly: true }
+      volumes:
+        - name: vault-token
+          secret: { secretName: vault-root-token }
