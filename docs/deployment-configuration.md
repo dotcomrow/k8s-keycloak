@@ -12,8 +12,9 @@ Kubernetes and retaining or restoring Oracle PostgreSQL. Restore the platform's
 Vault inputs before syncing Keycloak, including the Secret Manager entry
 `keycloak-admin-credentials` with the current administrator username and
 password. The Vault bootstrap restores the legacy administrator record when
-it is missing. The Oracle bootstrap reapplies its database grants. The restore guard verifies the database engine, Keycloak
-schema and application realms, and gateway registry.
+it is missing. The Oracle bootstrap reapplies its database grants. The restore
+guard verifies the database engine, Keycloak schema and application realms,
+and gateway registry.
 
 The wave-5 Job uses the stored redirect reconciler credential in each
 configured realm and checks that the public and exchange gateway clients are
@@ -24,8 +25,9 @@ callback origins and MCP clients.
 ## Empty database and approved baseline changes
 
 Set `keycloak-database.DB_REQUIRE_RESTORE` to `"false"` for an intentional
-empty installation. Keycloak creates its schema and initial administrator
-using the Vault-provided identity. The full configurator then seeds the
+empty installation. The startup preflight creates the schema. Keycloak
+initializes its tables and creates the initial administrator using the
+Vault-provided identity. The full configurator then seeds the
 application realms, identity providers, clients, flows, permissions, and
 claim mappings. Confirm application sign-in and back up the resulting
 database before switching to restore-required mode.
