@@ -78,7 +78,15 @@ spec:
               check() {
                 psql -XAtq -w -v ON_ERROR_STOP=1 -h "$DB_HOST" -p "$DB_PORT" -U "$db_user" -d "$DB_NAME" "$@"
               }
-              test "$(check -c 'SELECT current_setting($$server_version_num$$)::int >= 180000 AND version() NOT LIKE $$%YB-%$$')" = t
+              engine_ok="$(check <<'SQL'
+              SELECT current_setting('server_version_num')::int >= 180000
+                 AND version() NOT LIKE '%YB-%';
+              SQL
+              )"
+              if [ "$engine_ok" != t ]; then
+                echo "The restored database connection must use Oracle PostgreSQL 18 or newer." >&2
+                exit 1
+              fi
               case "$DB_REQUIRE_RESTORE" in
                 false)
                   echo "Fresh-install mode. Oracle connection verified."
