@@ -55,9 +55,10 @@ data:
     origin = os.environ["KEYCLOAK_ORIGIN"].rstrip("/")
     realm_names = os.environ["KEYCLOAK_REALMS"].split(",")
     client_id = os.environ["KEYCLOAK_CLIENT_ID"]
-    admin = Path("/vault/secrets/inventory-admin").read_text().splitlines()
+    reconciler_id = os.environ["KEYCLOAK_REDIRECT_RECONCILER_CLIENT_ID"]
+    reconciler_secret = Path("/vault/secrets/redirect-reconciler-secret").read_text().strip()
     secret = Path("/vault/secrets/inventory-client-secret").read_text().strip()
-    if len(admin) != 2 or not all(admin) or not secret:
+    if not reconciler_secret or not secret:
         raise SystemExit("Missing inventory configuration credentials")
 
     class NoRedirect(HTTPRedirectHandler):
@@ -81,11 +82,12 @@ data:
             raise RuntimeError(f"Keycloak inventory reconciliation {method} returned HTTP {error.code}") from None
 
     def reconcile(realm):
-        # Obtain a new admin token per realm. Production admin tokens are short-lived.
-        token = request("/realms/master/protocol/openid-connect/token", "POST", {
-            "grant_type": "password", "client_id": "admin-cli", "username": admin[0], "password": admin[1],
+        realm_segment = quote(realm, safe="")
+        realm_path = f"/realms/{realm_segment}"
+        base = f"/admin/realms/{realm_segment}"
+        token = request(realm_path + "/protocol/openid-connect/token", "POST", {
+            "grant_type": "client_credentials", "client_id": reconciler_id, "client_secret": reconciler_secret,
         }, form=True)["access_token"]
-        base = f"/admin/realms/{quote(realm, safe='')}"
 
         def find_client(identifier):
             matches = request(base + "/clients?" + urlencode({"clientId": identifier}), token=token)
@@ -109,7 +111,6 @@ data:
             identifier = find_client(client_id)
         if not identifier:
             raise RuntimeError("Inventory service client is unavailable")
-        realm_path = f"/realms/{quote(realm, safe='')}"
         reader_token = request(realm_path + "/protocol/openid-connect/token", "POST", {
             "grant_type": "client_credentials", "client_id": client_id, "client_secret": secret,
         }, form=True)["access_token"]
@@ -138,12 +139,9 @@ spec:
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/agent-pre-populate-only: "true"
         vault.hashicorp.com/role: keycloak
-        vault.hashicorp.com/agent-inject-secret-inventory-admin: secret/data/keycloak/admin
-        vault.hashicorp.com/agent-inject-template-inventory-admin: |
-          {{- with secret "secret/data/keycloak/admin" -}}
-          {{ .Data.data.username }}
-          {{ .Data.data.password }}
-          {{- end }}
+        vault.hashicorp.com/agent-inject-secret-redirect-reconciler-secret: secret/data/keycloak-configurator-client-secret
+        vault.hashicorp.com/agent-inject-template-redirect-reconciler-secret: |
+          {{- with secret "secret/data/keycloak-configurator-client-secret" -}}{{ .Data.data.value }}{{- end -}}
         vault.hashicorp.com/agent-inject-secret-inventory-client-secret: secret/data/keycloak-client-secret-app-account-inventory
         vault.hashicorp.com/agent-inject-template-inventory-client-secret: |
           {{- with secret "secret/data/keycloak-client-secret-app-account-inventory" -}}{{ .Data.data.value }}{{- end -}}
@@ -157,6 +155,7 @@ spec:
             - { name: KEYCLOAK_ORIGIN, value: "http://keycloak.keycloak.svc.cluster.local:8080" }
             - { name: KEYCLOAK_REALMS, value: "internal,external" }
             - { name: KEYCLOAK_CLIENT_ID, value: "keycloak-app-account-inventory" }
+            - { name: KEYCLOAK_REDIRECT_RECONCILER_CLIENT_ID, value: "keycloak-app-redirect-reconciler" }
           command: ["python", "/inventory/reconcile.py"]
           volumeMounts:
             - { name: inventory, mountPath: /inventory, readOnly: true }
