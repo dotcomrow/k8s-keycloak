@@ -1,0 +1,165 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-account-inventory-secret
+  namespace: vault
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      annotations:
+        linkerd.io/inject: disabled
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: seed
+          image: hashicorp/vault:1.15.4
+          env:
+            - { name: VAULT_ADDR, value: "http://vault.vault.svc.cluster.local:8200" }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              export VAULT_TOKEN="$(cat /vault-token/VAULT_TOKEN)"
+              path=secret/keycloak-client-secret-app-account-inventory
+              if vault kv get -field=value "$path" >/dev/null 2>&1; then
+                exit 0
+              fi
+              value="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+              test "${#value}" -eq 64
+              # An existing credential must survive repeated GitOps syncs.
+              printf '{"value":"%s"}' "$value" | vault kv put -cas=0 "$path" - >/dev/null
+          volumeMounts:
+            - { name: vault-token, mountPath: /vault-token, readOnly: true }
+      volumes:
+        - name: vault-token
+          secret: { secretName: vault-root-token }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-app-account-inventory
+  namespace: keycloak
+data:
+  reconcile.py: |
+    import json
+    import os
+    from pathlib import Path
+    from urllib.error import HTTPError
+    from urllib.parse import quote, urlencode
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    origin = os.environ["KEYCLOAK_ORIGIN"].rstrip("/")
+    realm_names = os.environ["KEYCLOAK_REALMS"].split(",")
+    client_id = os.environ["KEYCLOAK_CLIENT_ID"]
+    admin = Path("/vault/secrets/inventory-admin").read_text().splitlines()
+    secret = Path("/vault/secrets/inventory-client-secret").read_text().strip()
+    if len(admin) != 2 or not all(admin) or not secret:
+        raise SystemExit("Missing inventory configuration credentials")
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = build_opener(NoRedirect())
+
+    def request(path, method="GET", body=None, token=None, form=False):
+        headers = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if body is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
+            body = (urlencode(body) if form else json.dumps(body)).encode()
+        try:
+            with opener.open(Request(origin + path, body, headers, method=method), timeout=15) as response:
+                raw = response.read()
+            return json.loads(raw) if raw else None
+        except HTTPError as error:
+            raise RuntimeError(f"Keycloak inventory reconciliation {method} returned HTTP {error.code}") from None
+
+    def reconcile(realm):
+        # Obtain a new admin token per realm. Production admin tokens are short-lived.
+        token = request("/realms/master/protocol/openid-connect/token", "POST", {
+            "grant_type": "password", "client_id": "admin-cli", "username": admin[0], "password": admin[1],
+        }, form=True)["access_token"]
+        base = f"/admin/realms/{quote(realm, safe='')}"
+
+        def find_client(identifier):
+            matches = request(base + "/clients?" + urlencode({"clientId": identifier}), token=token)
+            matches = [item for item in matches if item.get("clientId") == identifier]
+            if len(matches) > 1:
+                raise RuntimeError("Keycloak returned duplicate client IDs")
+            return matches[0]["id"] if matches else None
+
+        spec = {
+            "clientId": client_id, "name": "Internal app account inventory", "protocol": "openid-connect",
+            "enabled": True, "publicClient": False, "serviceAccountsEnabled": True,
+            "standardFlowEnabled": False, "implicitFlowEnabled": False, "directAccessGrantsEnabled": False,
+            "fullScopeAllowed": False, "clientAuthenticatorType": "client-secret", "secret": secret,
+            "attributes": {"standard.token.exchange.enabled": "false"},
+        }
+        identifier = find_client(client_id)
+        if identifier:
+            request(f"{base}/clients/{identifier}", "PUT", spec, token)
+        else:
+            request(f"{base}/clients", "POST", spec, token)
+            identifier = find_client(client_id)
+        if not identifier:
+            raise RuntimeError("Inventory service client is unavailable")
+        realm_path = f"/realms/{quote(realm, safe='')}"
+        reader_token = request(realm_path + "/protocol/openid-connect/token", "POST", {
+            "grant_type": "client_credentials", "client_id": client_id, "client_secret": secret,
+        }, form=True)["access_token"]
+        request(realm_path + "/suncoast-app-accounts/clients?max=1", token=reader_token)
+        print(f"Read-only app account inventory reconciled and verified for {realm}", flush=True)
+
+    for realm_name in realm_names:
+        reconcile(realm_name)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-app-account-inventory
+  namespace: keycloak
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "11"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      annotations:
+        linkerd.io/inject: disabled
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/role: keycloak
+        vault.hashicorp.com/agent-inject-secret-inventory-admin: secret/data/keycloak/admin
+        vault.hashicorp.com/agent-inject-template-inventory-admin: |
+          {{- with secret "secret/data/keycloak/admin" -}}
+          {{ .Data.data.username }}
+          {{ .Data.data.password }}
+          {{- end }}
+        vault.hashicorp.com/agent-inject-secret-inventory-client-secret: secret/data/keycloak-client-secret-app-account-inventory
+        vault.hashicorp.com/agent-inject-template-inventory-client-secret: |
+          {{- with secret "secret/data/keycloak-client-secret-app-account-inventory" -}}{{ .Data.data.value }}{{- end -}}
+    spec:
+      serviceAccountName: keycloak
+      restartPolicy: Never
+      containers:
+        - name: reconcile
+          image: python:3.12-slim
+          env:
+            - { name: KEYCLOAK_ORIGIN, value: "http://keycloak.keycloak.svc.cluster.local:8080" }
+            - { name: KEYCLOAK_REALMS, value: "internal,external" }
+            - { name: KEYCLOAK_CLIENT_ID, value: "keycloak-app-account-inventory" }
+          command: ["python", "/inventory/reconcile.py"]
+          volumeMounts:
+            - { name: inventory, mountPath: /inventory, readOnly: true }
+      volumes:
+        - name: inventory
+          configMap: { name: keycloak-app-account-inventory }
