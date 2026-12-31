@@ -1,6 +1,9 @@
 # k8s-keycloak
 Suncoast Systems Keycloak Auth server
 
+See [deployment and configuration ownership](docs/deployment-configuration.md)
+for bootstrap, Internal settings, and the PostgreSQL migration boundary.
+
 ## Suncoast Account and Login Theme
 
 `manifests/04-keycloak-app.yaml` contains the complete `suncoast-account`

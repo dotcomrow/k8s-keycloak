@@ -614,13 +614,10 @@ spec:
         - name: sync-apps
           image: postgres:18-alpine
           imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: keycloak-database
           env:
-            - name: DB_HOST
-              value: yb-tserver-service.yugabyte.svc.cluster.local
-            - name: DB_PORT
-              value: "5433"
-            - name: DB_NAME
-              value: keycloak
             - name: REGISTRY_APPS_URL
               value: https://cloudflare-mfe-module-registry-service.suncoast.systems/api/auth/apps?enabled=all&limit=1000
             - name: REGISTRY_APPS_USER_AGENT
@@ -707,13 +704,10 @@ spec:
             - name: sync-apps
               image: postgres:18-alpine
               imagePullPolicy: IfNotPresent
+              envFrom:
+                - configMapRef:
+                    name: keycloak-database
               env:
-                - name: DB_HOST
-                  value: yb-tserver-service.yugabyte.svc.cluster.local
-                - name: DB_PORT
-                  value: "5433"
-                - name: DB_NAME
-                  value: keycloak
                 - name: REGISTRY_APPS_URL
                   value: https://cloudflare-mfe-module-registry-service.suncoast.systems/api/auth/apps?enabled=all&limit=1000
                 - name: REGISTRY_APPS_USER_AGENT
