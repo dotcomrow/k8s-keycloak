@@ -5984,30 +5984,34 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - name: PGHOST
-              value: "yb-tserver-service.yugabyte.svc.cluster.local"
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_HOST
             - name: PGPORT
-              value: "5433"
-            # Maintenance DB for admin operations like DROP/CREATE DATABASE.
-            # The sidecar will fall back to yugabyte/postgres/template1 automatically if this doesn't exist.
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_PORT
             - name: PGMAINTENANCE_DB
-              value: "yugabyte"
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_MAINTENANCE_NAME
             - name: PGDATABASE
-              value: "keycloak"
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_NAME
             - name: PGSCHEMA
-              value: "keycloak"
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_SEARCH_PATH
             - name: PGSCHEMA_OWNER
               value: "keycloak_app"
             - name: PGADMIN_USER
               value: "vaultadmin"
-            # Default safe behavior: do not reset automatically; the Keycloak wrapper requests actions explicitly.
-            - name: KC_RESET_SCHEMA_IF_NO_REALMS
-              value: "false"
-            # Hard override: if set true, will drop schema even if realms exist (DANGEROUS).
-            - name: KC_FORCE_DROP_SCHEMA
-              value: "false"
-            # Default-safe: disable reset-db unless explicitly overridden by operators.
-            - name: KC_ENABLE_RESET_DB
-              value: "true"
             - name: KC_BOOTSTRAP_MASTER_DIRECT_GRANT
               value: "true"
           command: ["/bin/sh","-lc"]
@@ -6053,21 +6057,9 @@ spec:
                 psql -h "$PGHOST" -p "$PGPORT" -d "$db" "$@"
               }
 
-              choose_maint_db() {
-                local db=""
-                for db in "${PGMAINTENANCE_DB:-}" yugabyte postgres template1; do
-                  [ -n "${db:-}" ] || continue
-                  if psql_admin "$db" -tAc "select 1" >/dev/null 2>&1; then
-                    echo "$db"
-                    return 0
-                  fi
-                done
-                return 1
-              }
-
+              maint_db="${PGMAINTENANCE_DB:?Database maintenance name is required}"
               echo "preflight sidecar: waiting for DB server ${PGHOST}:${PGPORT}..."
-              maint_db=""
-              until maint_db="$(choose_maint_db)"; do
+              until psql_admin "$maint_db" -tAc "select 1" >/dev/null 2>&1; do
                 sleep 2
               done
               echo "preflight sidecar: DB reachable (maintenance db=${maint_db})"
@@ -6087,26 +6079,6 @@ spec:
               ensure_schema() {
                 ensure_database
                 retry 10 psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS ${PGSCHEMA} AUTHORIZATION ${PGSCHEMA_OWNER}; ALTER SCHEMA ${PGSCHEMA} OWNER TO ${PGSCHEMA_OWNER}; ALTER ROLE ${PGSCHEMA_OWNER} SET search_path = ${PGSCHEMA}; GRANT USAGE, CREATE ON SCHEMA ${PGSCHEMA} TO ${PGSCHEMA_OWNER};" >/dev/null
-              }
-
-              reset_schema() {
-                ensure_database
-                retry 10 psql_admin "$PGDATABASE" -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS ${PGSCHEMA} CASCADE; CREATE SCHEMA ${PGSCHEMA} AUTHORIZATION ${PGSCHEMA_OWNER}; ALTER ROLE ${PGSCHEMA_OWNER} SET search_path = ${PGSCHEMA}; GRANT USAGE, CREATE ON SCHEMA ${PGSCHEMA} TO ${PGSCHEMA_OWNER};"
-              }
-
-              reset_database() {
-                if [ "${KC_ENABLE_RESET_DB:-false}" != "true" ]; then
-                  echo "KC_ENABLE_RESET_DB is not true; refusing reset-db"
-                  return 0
-                fi
-
-                echo "dropping and recreating database ${PGDATABASE}..."
-                # Disconnect active sessions so DROP DATABASE can succeed.
-                psql_admin "$maint_db" -v ON_ERROR_STOP=1 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${PGDATABASE}' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
-
-                retry 10 psql_admin "$maint_db" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${PGDATABASE}\";"
-                retry 10 psql_admin "$maint_db" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${PGDATABASE}\" OWNER \"${PGSCHEMA_OWNER}\";"
-                reset_schema
               }
 
               reconcile_liquibase_compat() {
@@ -6162,40 +6134,10 @@ spec:
                 req="$(cat "$req_file" 2>/dev/null || true)"
                 echo "preflight request received: ${req}"
 
-                action="ensure"
-                reason=""
-                while IFS='=' read -r k v; do
-                  [ -n "${k:-}" ] || continue
-                  case "$k" in
-                    action) action="${v:-}" ;;
-                    reason) reason="${v:-}" ;;
-                  esac
-                done < "$req_file" || true
-                action="${action:-ensure}"
-                echo "preflight action=${action} reason=${reason}"
-
-                did_reset="false"
-                case "$action" in
-                  reset-db)
-                    reset_database
-                    did_reset="true"
-                    ;;
-                  reset-schema)
-                    reset_schema
-                    did_reset="true"
-                    ;;
-                  ensure|"")
-                    ensure_schema
-                    ;;
-                  *)
-                    echo "unknown preflight action '${action}'; defaulting to ensure"
-                    ensure_schema
-                    ;;
-                esac
-
+                ensure_schema
                 reconcile_liquibase_compat
 
-                # Realm row count is our safety valve: if master realm exists, don't do destructive actions implicitly.
+                # The bootstrap administrator repair is only meaningful for an existing realm.
                 realm_table="$(psql_admin "$PGDATABASE" -Atc "select to_regclass('${PGSCHEMA}.realm');" 2>/dev/null || true)"
                 realm_rows="0"
                 if [ -n "${realm_table:-}" ] && [ "${realm_table}" != "null" ]; then
@@ -6204,7 +6146,7 @@ spec:
                 fi
 
                 # Best-effort: keep master direct-grant enabled for the configurator bootstrap.
-                if [ "${KC_BOOTSTRAP_MASTER_DIRECT_GRANT:-true}" = "true" ] && [ "${did_reset}" != "true" ] && [ "${realm_rows}" != "0" ]; then
+                if [ "${KC_BOOTSTRAP_MASTER_DIRECT_GRANT:-true}" = "true" ] && [ "${realm_rows}" != "0" ]; then
                   admin_user="admin"
                   if [ -s /vault/secrets/keycloak-admin ]; then
                     . /vault/secrets/keycloak-admin
@@ -6226,7 +6168,7 @@ spec:
                   fi
                 fi
 
-                printf 'action=%s realm_rows=%s did_reset=%s ts=%s\n' "${action}" "${realm_rows}" "${did_reset}" "$(date -u +%FT%TZ)" > "${done_file}" || true
+                printf 'realm_rows=%s ts=%s\n' "${realm_rows}" "$(date -u +%FT%TZ)" > "${done_file}" || true
                 rm -f "$req_file"
               done
           volumeMounts:
@@ -6285,23 +6227,34 @@ spec:
             # DB
             - name: KC_DB
               value: "postgres"
-            - name: KC_DB_URL
-              value: "jdbc:postgresql://yb-tserver-service.yugabyte.svc.cluster.local:5433/keycloak"
+            - name: PGHOST
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_HOST
+            - name: PGPORT
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_PORT
+            - name: PGDATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_NAME
             - name: KC_DB_SCHEMA
-              value: "keycloak"
+              valueFrom:
+                configMapKeyRef:
+                  name: keycloak-database
+                  key: DB_SEARCH_PATH
+            - name: KC_DB_URL
+              value: "jdbc:postgresql://$(PGHOST):$(PGPORT)/$(PGDATABASE)"
             - name: KC_DB_URL_PROPERTIES
-              value: "currentSchema=keycloak"
+              value: "currentSchema=$(KC_DB_SCHEMA)"
             - name: KC_DB_POOL_INITIAL_SIZE
               value: "1"
             - name: KC_DB_POOL_MAX_SIZE
               value: "5"
-            # Recovery reset defaults are non-destructive.
-            # Options (if explicitly overridden): never | once | always
-            - name: KC_RESET_DB_ON_FAILURE_MODE
-              value: "never"
-            - name: KC_RESET_DB_ON_DUPLICATE_ERRORS
-              value: "true"
-
             # Feature flags
             - name: KC_FEATURES
               value: "token-exchange,token-exchange-standard,token-exchange-external-internal"
@@ -6381,11 +6334,10 @@ spec:
               done_file="${sync_dir}/done"
 
               request_preflight() {
-                local action="${1:-ensure}"
-                local reason="${2:-}"
+                local reason="$1"
                 mkdir -p "$sync_dir"
                 rm -f "$done_file"
-                printf 'action=%s\nreason=%s\nts=%s\n' "$action" "$reason" "$(date -u +%FT%TZ)" > "$req_file"
+                printf 'reason=%s\nts=%s\n' "$reason" "$(date -u +%FT%TZ)" > "$req_file"
                 i=0
                 while [ "$i" -lt 900 ]; do
                   sleep 1
@@ -6419,21 +6371,7 @@ spec:
               max_attempts="${KC_STARTUP_MAX_ATTEMPTS:-30}"
               base_backoff="${KC_STARTUP_BASE_BACKOFF_SECONDS:-5}"
               max_backoff="${KC_STARTUP_MAX_BACKOFF_SECONDS:-60}"
-              reset_mode="${KC_RESET_DB_ON_FAILURE_MODE:-never}"
-              reset_on_dupe="${KC_RESET_DB_ON_DUPLICATE_ERRORS:-false}"
-              reset_marker_file="${sync_dir}/reset-db-performed"
               attempt=0
-
-              log_tail() {
-                local n="${1:-2000}"
-                if [ -f "${KC_LOG_FILE:-/opt/keycloak/data/log/keycloak.log}" ]; then
-                  tail -n "$n" "${KC_LOG_FILE:-/opt/keycloak/data/log/keycloak.log}" 2>/dev/null || true
-                fi
-              }
-
-              is_duplicate_object_failure() {
-                log_tail 2500 | grep -Eqi '(already exists|duplicate key value|duplicate object|relation[[:space:]].*already exists|constraint[[:space:]].*already exists|multiple primary keys)'
-              }
 
               while true; do
                 attempt=$((attempt + 1))
@@ -6443,7 +6381,7 @@ spec:
                 fi
 
                 echo "▶️  Starting Keycloak (attempt ${attempt}/${max_attempts})..."
-                request_preflight "ensure" "attempt=${attempt}"
+                request_preflight "attempt=${attempt}"
 
                 /opt/keycloak/bin/kc.sh start --optimized \
                   --spi-connections-liquibase--quarkus--index-creation-threshold=0 &
@@ -6456,26 +6394,6 @@ spec:
 
                 if [ "$rc" -eq 0 ]; then
                   exit 0
-                fi
-
-                preflight_action="ensure"
-                preflight_reason="attempt=${attempt} rc=${rc}"
-
-                if [ "${reset_on_dupe}" = "true" ] && is_duplicate_object_failure; then
-                  preflight_action="reset-db"
-                  preflight_reason="duplicate objects detected in logs"
-                elif [ "${reset_mode}" = "always" ]; then
-                  preflight_action="reset-db"
-                  preflight_reason="KC_RESET_DB_ON_FAILURE_MODE=always"
-                elif [ "${reset_mode}" = "once" ] && [ ! -f "${reset_marker_file}" ]; then
-                  preflight_action="reset-db"
-                  preflight_reason="KC_RESET_DB_ON_FAILURE_MODE=once (first failure)"
-                fi
-
-                if [ "${preflight_action}" = "reset-db" ]; then
-                  echo "🧨 Scheduling DB reset before next attempt (${preflight_reason})"
-                  request_preflight "reset-db" "${preflight_reason}"
-                  touch "${reset_marker_file}" || true
                 fi
 
                 backoff="$((base_backoff * attempt))"

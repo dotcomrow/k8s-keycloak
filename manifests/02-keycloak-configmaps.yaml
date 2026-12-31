@@ -1,6 +1,21 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
+  name: keycloak-database
+  namespace: keycloak
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+data:
+  DB_HOST: yb-tserver-service.yugabyte.svc.cluster.local
+  DB_PORT: "5433"
+  DB_NAME: keycloak
+  DB_MAINTENANCE_NAME: yugabyte
+  DB_SEARCH_PATH: keycloak
+  DB_SSLMODE: disable
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
   name: keycloak-client-config-internal
   namespace: keycloak
   annotations:
@@ -483,12 +498,6 @@ data:
         "https://external-preview.suncoast.systems",
         "https://external-preview.suncoast.systems/",
         "https://external-preview.suncoast.systems/*",
-        "https://research.suncoast.systems",
-        "https://research.suncoast.systems/",
-        "https://research.suncoast.systems/*",
-        "https://research-preview.suncoast.systems",
-        "https://research-preview.suncoast.systems/",
-        "https://research-preview.suncoast.systems/*",
         "https://www.suncoast.systems/*",
         "https://www-preview.suncoast.systems/*",
         "http://localhost:4173/*",
@@ -678,12 +687,6 @@ data:
         "https://external-preview.suncoast.systems",
         "https://external-preview.suncoast.systems/",
         "https://external-preview.suncoast.systems/*",
-        "https://research.suncoast.systems",
-        "https://research.suncoast.systems/",
-        "https://research.suncoast.systems/*",
-        "https://research-preview.suncoast.systems",
-        "https://research-preview.suncoast.systems/",
-        "https://research-preview.suncoast.systems/*",
         "https://www.suncoast.systems/*",
         "https://www-preview.suncoast.systems/*",
         "http://localhost:4173/*",

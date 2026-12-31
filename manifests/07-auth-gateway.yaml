@@ -19,11 +19,6 @@ data:
   EXCHANGE_CODE_TTL: "2m"
   APP_CODE_PARAM: "gateway_code"
   CLEANUP_INTERVAL: "5m"
-  DB_HOST: "yb-tserver-service.yugabyte.svc.cluster.local"
-  DB_PORT: "5433"
-  DB_NAME: "keycloak"
-  DB_SEARCH_PATH: "keycloak"
-  DB_SSLMODE: "disable"
   # Comma-separated list of allowed browser origins for API calls.
   # Example: "https://admin.suncoast.systems,https://shell.suncoast.systems"
   CORS_ALLOW_ORIGINS: "*.suncoast.systems,localhost"
@@ -106,13 +101,9 @@ spec:
         - name: schema-guard
           image: postgres:18-alpine
           imagePullPolicy: IfNotPresent
-          env:
-            - name: DB_HOST
-              value: yb-tserver-service.yugabyte.svc.cluster.local
-            - name: DB_PORT
-              value: "5433"
-            - name: DB_NAME
-              value: keycloak
+          envFrom:
+            - configMapRef:
+                name: keycloak-database
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -225,6 +216,8 @@ spec:
           envFrom:
             - configMapRef:
                 name: keycloak-auth-gateway-config
+            - configMapRef:
+                name: keycloak-database
           env:
             - name: DB_USER_FILE
               value: /vault/secrets/db-username
@@ -283,11 +276,6 @@ data:
   EXCHANGE_CODE_TTL: "2m"
   APP_CODE_PARAM: "gateway_code"
   CLEANUP_INTERVAL: "5m"
-  DB_HOST: "yb-tserver-service.yugabyte.svc.cluster.local"
-  DB_PORT: "5433"
-  DB_NAME: "keycloak"
-  DB_SEARCH_PATH: "keycloak"
-  DB_SSLMODE: "disable"
   # Comma-separated list of allowed browser origins for API calls.
   # Example: "https://admin.suncoast.systems,https://shell.suncoast.systems"
   CORS_ALLOW_ORIGINS: "*.suncoast.systems,localhost"
@@ -367,6 +355,8 @@ spec:
           envFrom:
             - configMapRef:
                 name: keycloak-auth-gateway-internal-config
+            - configMapRef:
+                name: keycloak-database
           env:
             - name: DB_USER_FILE
               value: /vault/secrets/db-username
