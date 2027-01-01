@@ -81,6 +81,7 @@ data:
   billing-v4.json: |
     {
       "productionBillingOrigin": "https://billing.suncoast.systems",
+      "productionRealm": "external",
       "previewBillingOrigin": "https://billing-preview.suncoast.systems"
     }
   login-theme.properties: |
@@ -5123,7 +5124,7 @@ data:
               return;
             }
             var production = configuredBillingOrigin(config.productionBillingOrigin);
-            if (production) {
+            if (production && config.productionRealm === getRealmFromPath()) {
               probe(new URL("/transactions", production), function (url) { productionTransactionsUrl = url; });
             }
             var preview = configuredBillingOrigin(config.previewBillingOrigin);
