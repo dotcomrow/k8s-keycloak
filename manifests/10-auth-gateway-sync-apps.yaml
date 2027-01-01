@@ -126,6 +126,43 @@ data:
             if scope_id not in wanted and (scope.get("attributes") or {}).get("suncoast.managed-by") == MANAGED_BY:
                 quoted = urllib.parse.quote(scope_id, safe="")
                 request("DELETE", f"{client_path}/optional-client-scopes/{quoted}")
+  app_logout_redirects.py: |
+    import re
+    from urllib.parse import urlsplit
+
+    DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+    POST_LOGOUT_REDIRECT_URIS = "post.logout.redirect.uris"
+
+
+    def logout_redirects(configured, apps, allowed_suffixes):
+        # Keycloak uses this delimiter for multivalued client attributes.
+        baseline = configured.split("##") if configured else ["+"]
+        if baseline[0] == "-":
+            return configured
+
+        registered = set()
+        for app in apps:
+            if not isinstance(app, dict) or app.get("enabled") is not True:
+                continue
+            aliases = app.get("base_urls")
+            urls = [app.get("base_url"), *(aliases if isinstance(aliases, list) else [])]
+            for value in urls:
+                if not isinstance(value, str):
+                    continue
+                try:
+                    parsed = urlsplit(value.strip())
+                    host = parsed.hostname or ""
+                    if (parsed.scheme != "https" or len(host) > 253
+                            or not all(DNS_LABEL.fullmatch(label) for label in host.split("."))
+                            or parsed.netloc.lower() not in {host, f"{host}:443"}
+                            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+                            or not any(host == suffix or host.endswith(f".{suffix}") for suffix in allowed_suffixes)):
+                        continue
+                except ValueError:
+                    continue
+                registered.add(f"https://{host}/")
+
+        return "##".join(dict.fromkeys([*baseline, *sorted(registered)]))
   sync-auth-gateway-apps.sh: |
     set -eu
 
@@ -141,9 +178,9 @@ data:
 
     APPS_FILE="$(mktemp)"
     APPS_CSV_FILE="$(mktemp)"
-    MCP_APPS_FILE="$(mktemp)"
+    PERSISTED_APPS_FILE="$(mktemp)"
     cleanup() {
-      rm -f "$APPS_FILE" "$APPS_CSV_FILE" "$MCP_APPS_FILE"
+      rm -f "$APPS_FILE" "$APPS_CSV_FILE" "$PERSISTED_APPS_FILE"
     }
     trap cleanup EXIT
 
@@ -360,21 +397,23 @@ data:
     fi
 
     # Shell Terraform also registers apps directly with the gateway. Read the
-    # reconciled table so apps are included even when the registry feed omits them.
+    # reconciled table for logout redirects and MCP scopes even when the feed omits them.
     if ! psql -X -qAt -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" \
-      -v ON_ERROR_STOP=1 > "$MCP_APPS_FILE" <<'SQL'
+      -v ON_ERROR_STOP=1 > "$PERSISTED_APPS_FILE" <<'SQL'
     BEGIN READ ONLY;
-    SELECT coalesce(json_agg(json_build_object('slug', slug, 'base_url', base_url, 'enabled', enabled)), '[]'::json)
-    FROM keycloak.auth_gateway_allowed_apps;
+    SELECT coalesce(json_agg(json_build_object(
+      'slug', app.slug, 'base_url', app.base_url, 'base_urls', to_jsonb(app)->'base_urls', 'enabled', app.enabled
+    )), '[]'::json)
+    FROM keycloak.auth_gateway_allowed_apps app;
     COMMIT;
     SQL
     then
-      echo "Could not read persisted app registrations for MCP scopes" >&2
-      : > "$MCP_APPS_FILE"
+      echo "Could not read persisted app registrations" >&2
+      : > "$PERSISTED_APPS_FILE"
     fi
 
     for attempt in $(seq 1 12); do
-      if PYTHONPATH=/scripts python3 - "$APPS_FILE" "$MCP_APPS_FILE" <<'PY'
+      if PYTHONPATH=/scripts python3 - "$APPS_FILE" "$PERSISTED_APPS_FILE" <<'PY'
     import json
     import os
     import sys
@@ -382,9 +421,10 @@ data:
     import urllib.parse
     import urllib.request
 
+    from app_logout_redirects import POST_LOGOUT_REDIRECT_URIS, logout_redirects
     from mcp_app_scopes import app_resources, reconcile_mcp_client
 
-    apps_path, mcp_apps_path = sys.argv[1:3]
+    apps_path, persisted_apps_path = sys.argv[1:3]
     keycloak_url = (os.environ.get("KEYCLOAK_URL") or "").strip().rstrip("/")
     client_id = (os.environ.get("KEYCLOAK_REDIRECT_RECONCILER_CLIENT_ID") or "keycloak-app-redirect-reconciler").strip()
     client_secret_file = (os.environ.get("KEYCLOAK_CONFIGURATOR_CLIENT_SECRET_FILE") or "").strip()
@@ -414,6 +454,15 @@ data:
     items = payload.get("items") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
         raise SystemExit("Registry apps response does not contain an items array.")
+
+    try:
+        with open(persisted_apps_path, encoding="utf-8") as persisted_file:
+            persisted_apps = json.load(persisted_file)
+        if not isinstance(persisted_apps, list):
+            raise ValueError("Persisted app registrations are not a list")
+    except (OSError, ValueError):
+        print("Logout redirects and MCP scopes skipped: persisted app registrations are unavailable", file=sys.stderr)
+        persisted_apps = None
 
     def enabled(value):
         if isinstance(value, bool):
@@ -513,10 +562,18 @@ data:
         if not isinstance(client, dict):
             raise RuntimeError(f"Keycloak returned an invalid client representation for realm {realm!r}.")
         current_redirects = client.get("redirectUris") if isinstance(client.get("redirectUris"), list) else []
-        if current_redirects == desired_redirects:
-            print(f"Keycloak redirects already current for realm {realm} ({len(desired_redirects)} entries).")
+        attributes = client.get("attributes") or {}
+        current_logout = attributes.get(POST_LOGOUT_REDIRECT_URIS)
+        desired_logout = current_logout
+        if persisted_apps is not None:
+            baseline_logout = (baseline.get("attributes") or {}).get(POST_LOGOUT_REDIRECT_URIS)
+            desired_logout = logout_redirects(baseline_logout, persisted_apps, allowed_suffixes)
+        if current_redirects == desired_redirects and current_logout == desired_logout:
+            print(f"Keycloak redirects already current for realm {realm} ({len(desired_redirects)} sign-in entries).")
             continue
         client["redirectUris"] = desired_redirects
+        if current_logout != desired_logout:
+            client["attributes"] = {**attributes, POST_LOGOUT_REDIRECT_URIS: desired_logout}
         request_json(
             "PUT",
             f"{keycloak_url}/admin/realms/{urllib.parse.quote(realm, safe='')}/clients/{urllib.parse.quote(client_id_value, safe='')}",
@@ -525,22 +582,19 @@ data:
         )
         print(f"Reconciled Keycloak redirects for realm {realm} ({len(desired_redirects)} entries).")
 
-    try:
-        with open(mcp_apps_path, encoding="utf-8") as persisted_file:
-            mcp_apps = json.load(persisted_file)
-        if not isinstance(mcp_apps, list):
-            raise ValueError("Persisted app registrations are not a list")
-        mcp_resources = app_resources(mcp_apps, enabled, redirect_entries)
-    except (OSError, ValueError):
-        print("MCP OAuth scopes skipped: persisted app registrations are unavailable", file=sys.stderr)
-    else:
-        for realm_admin, (realm, token) in realm_tokens.items():
-            try:
-                reconcile_mcp_client(request_json, realm_admin, token, mcp_resources)
-                print(f"Reconciled MCP OAuth scopes for realm {realm} ({len(mcp_resources)} apps).")
-            except (RuntimeError, ValueError, KeyError, TypeError) as error:
-                # Retry MCP on the next registry sync without interrupting browser login.
-                print(f"MCP OAuth scope reconciliation failed for realm {realm}: {type(error).__name__}", file=sys.stderr)
+    if persisted_apps is not None:
+        try:
+            mcp_resources = app_resources(persisted_apps, enabled, redirect_entries)
+        except ValueError as error:
+            print(f"MCP OAuth scopes skipped: {type(error).__name__}", file=sys.stderr)
+        else:
+            for realm_admin, (realm, token) in realm_tokens.items():
+                try:
+                    reconcile_mcp_client(request_json, realm_admin, token, mcp_resources)
+                    print(f"Reconciled MCP OAuth scopes for realm {realm} ({len(mcp_resources)} apps).")
+                except (RuntimeError, ValueError, KeyError, TypeError) as error:
+                    # Retry MCP on the next registry sync without interrupting browser login.
+                    print(f"MCP OAuth scope reconciliation failed for realm {realm}: {type(error).__name__}", file=sys.stderr)
     PY
       then
         echo "keycloak auth gateway redirect sync completed"
