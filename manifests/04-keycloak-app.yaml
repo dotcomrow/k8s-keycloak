@@ -76,7 +76,7 @@ data:
   theme.properties: |
     parent=keycloak.v3
     styles=css/account-lockdown-v19.css
-    scripts=js/account-lockdown-v21.js
+    scripts=js/account-lockdown-v22.js
     logo=/public/suncoast-logo-v8.svg
   billing-v4.json: |
     {
@@ -2167,7 +2167,7 @@ data:
         padding: 0.75rem;
       }
     }
-  account-lockdown-v21.js: |
+  account-lockdown-v22.js: |
     (function () {
       "use strict";
 
@@ -5090,10 +5090,11 @@ data:
         var referrer = parseUrl(getQueryParam("referrer_uri"));
         var appOrigin = referrer && !referrer.username && !referrer.password
           ? configuredBillingOrigin(referrer.origin) : null;
-        if (billingContext === appOrigin) {
+        var appReturnUrl = appOrigin && appOrigin !== window.location.origin ? referrer.href : null;
+        if (billingContext === appReturnUrl) {
           return;
         }
-        billingContext = appOrigin;
+        billingContext = appReturnUrl;
         billingManageUrl = null;
         productionTransactionsUrl = null;
         var configUrl = new URL("../public/billing-v4.json", import.meta.url);
@@ -5106,7 +5107,7 @@ data:
             method: "HEAD", credentials: "omit", cache: "no-store", redirect: "error",
             signal: AbortSignal.timeout(7000)
           }).then(function (response) {
-            if (response.status === 204 && billingContext === appOrigin) {
+            if (response.status === 204 && billingContext === appReturnUrl) {
               show(url);
               scheduleApplyLockdown();
             }
@@ -5120,12 +5121,15 @@ data:
             return response.ok ? response.json() : null;
           })
           .then(function (config) {
-            if (!config || billingContext !== appOrigin) {
+            if (!config || billingContext !== appReturnUrl) {
               return;
             }
             var production = configuredBillingOrigin(config.productionBillingOrigin);
             if (production && config.productionRealm === getRealmFromPath()) {
-              probe(new URL("/transactions", production), function (url) { productionTransactionsUrl = url; });
+              probe(new URL("/transactions", production), function (url) {
+                if (appReturnUrl) url.searchParams.set("referrer_uri", appReturnUrl);
+                productionTransactionsUrl = url;
+              });
             }
             var preview = configuredBillingOrigin(config.previewBillingOrigin);
             if (preview && appOrigin) {
@@ -5951,8 +5955,8 @@ spec:
                 path: account/resources/content.json
               - key: messages_en.properties
                 path: account/messages/messages_en.properties
-              - key: account-lockdown-v21.js
-                path: account/resources/js/account-lockdown-v21.js
+              - key: account-lockdown-v22.js
+                path: account/resources/js/account-lockdown-v22.js
               - key: account-lockdown-v19.css
                 path: account/resources/css/account-lockdown-v19.css
               - key: billing-v4.json
